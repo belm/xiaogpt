@@ -40,6 +40,9 @@ section .vitals {margin:22px 0}
 .wake-breakdown {display:grid;grid-template-columns:1fr 1fr;gap:0 24px;margin:18px 0}
 .wake-breakdown span {display:flex;justify-content:space-between;padding:11px 0;font-size:13px;color:var(--text);border-bottom:1px solid var(--line)}
 .wake-breakdown b {color:var(--ink)}
+.model-usage .row {border-bottom:1px solid var(--line);padding:16px 0;gap:8px 22px}
+.model-usage span {min-width:120px;color:var(--text)}
+@media(max-width:620px){.model-usage .grow {flex-basis:100%}.model-usage span {min-width:0}}
 @media(max-width:1040px) and (min-width:851px),(max-width:760px) {
   .insight-grid,.insight-grid.secondary {grid-template-columns:minmax(0,1fr)}
 }

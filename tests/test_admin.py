@@ -154,6 +154,24 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
         result = await self.post("save", {**change, "password": "test-only login"})
         self.assertEqual(result["settings"]["ai_volume"], 42)
 
+    async def test_schedule_from_chat_and_manage_from_console(self):
+        answer = await self.post(
+            "chat", {"id": "main", "question": "十分钟后提醒我浇花"}
+        )
+        self.assertIn("已安排", answer["answer"])
+        r = await self.client.get("/api/planner", headers=self.headers)
+        item = (await r.json())["items"][0]
+        self.assertEqual(item["title"], "浇花")
+        payload = dict(id=item["id"], version=item["version"], action="pause")
+        state = await self.post("planner", payload)
+        self.assertFalse(state["items"][0]["enabled"])
+        await self.post("planner", payload, 400)
+        self.assertEqual(self.store.history()["items"], [])
+        task = self.rt.planner_task
+        self.rt.start()
+        self.assertIs(self.rt.planner_task, task)
+        self.assertFalse(task.done())
+
     async def test_loopback_and_redaction(self):
         for path in [
             "/",

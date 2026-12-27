@@ -1,5 +1,6 @@
 import {icon as i,logo} from "./icons.js";
 import {wave} from "./wave.js";
+import {plannerPage,loadPlanner,plannerAction,savePlan} from "./planner.js";
 import {notebook,habitPanel,noteFields,analysisStats,analysisUsage} from "./memory_plus.js";
 import {voiceFields,voiceValues} from "./voice.js";
 import {backupPanel,backupAction,restoreSettings} from "./backup.js";
@@ -8,7 +9,7 @@ export {$,i,logo,esc,act,tool,options,date,state,api,refresh,accept,pop,toast,ti
 const $=s=>document.querySelector(s);
 const view=$("#view"), dialog=$("#dialog");
 const esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-const pages={home:["grid","运行概览"],insights:["chart","数据看板"],history:["chat","对话记录"],memory:["memory","共享记忆"],models:["bot","语音助手"],events:["pulse","运行日志"],settings:["settings","服务设置"]};
+const pages={home:["grid","运行概览"],insights:["chart","数据看板"],history:["chat","对话记录"],memory:["memory","共享记忆"],planner:["day","日程提醒"],models:["bot","语音助手"],events:["pulse","运行日志"],settings:["settings","服务设置"]};
 const phase={running:"监听中",paused:"已暂停",unstable:"连接不稳",retrying:"正在重试",connecting:"连接中",offline:"服务离线"};
 const sources={web:"后台",voice:"语音"};
 const act=(name,label,ic,cls="",data="")=>`<button type="button" class="btn ${cls}" data-act="${name}" ${data}>${ic?i(ic,16):""}${label}</button>`;
@@ -56,7 +57,7 @@ async function api(path,body){
 function shell(){
   const nav=key=>`<a href="#${key}" class="nav-link ${page()===key?"selected":""}" ${page()===key?'aria-current="page"':""}>${i(pages[key][0],19)}${pages[key][1]}</a>`;
   $("#sidebar").innerHTML=`<a class="brand" href="#home"><img src="/mark.svg" alt="">XiaoGPT</a>
-    <nav><div class="caption">工作空间</div>${nav("home")}${nav("insights")}${nav("history")}${nav("memory")}${nav("models")}
+    <nav><div class="caption">工作空间</div>${nav("home")}${nav("insights")}${nav("history")}${nav("memory")}${nav("planner")}${nav("models")}
     <div class="caption">系统管理</div>${nav("events")}${nav("settings")}</nav>
     <div class="side-end"><button data-act="help" class="nav-link">${i("help",19)}使用帮助</button>
     <button data-act="account" class="nav-link">${i("lock",19)}账号与退出</button>
@@ -381,12 +382,13 @@ function render(force=false){
   if(changed||force||(lastConfig!==cfg&&key!=="settings")){
     if(changed){scrollTo(0,0);if(dialog.open)dialog.close();}
     shell();active=key;lastConfig=cfg;
-    view.innerHTML=({home:overview,insights:insightsPage,history:historyView,memory:memoryPage,models,events:()=>title()+`<section id="events" class="panel"></section>`,settings})[key]();
+    view.innerHTML=({home:overview,insights:insightsPage,history:historyView,memory:memoryPage,planner:plannerPage,models,events:()=>title()+`<section id="events" class="panel"></section>`,settings})[key]();
     wave();
     if(key==="history") history().catch(fail);
     if(key==="insights") loadInsights().catch(fail);
     if(key==="events") events().catch(fail);
     if(key==="memory") loadMemory().catch(fail);
+    if(key==="planner") loadPlanner().catch(fail);
   }
   renderStatus();
 }
@@ -404,6 +406,7 @@ async function refresh(manual=false){
     if(page()==="events")await events();
     if(page()==="insights")await loadInsights(manual||changed);
     if(page()==="memory"&&!dialog.open)await loadMemory();
+    if(page()==="planner"&&!dialog.open)await loadPlanner();
     if(page()==="history"&&(manual||changed&&!historyDepth))await history();
     if(manual)toast("已更新");
   }catch(e){
@@ -587,6 +590,7 @@ function help(){
     <h3>如何调整回答音量</h3><p>在「服务设置」里将「AI 回答音量」改为「自定义」，调节后保存。所有助手共用该设置，播完会恢复原音量。设为 0% 时仍会生成回答，但不会播报 AI 提示和回答。</p>
     <h3>如何管理服务</h3><p>Mac 登录后，XiaoGPT 会在后台启动。关闭网页不会停止监听。暂停状态会保留，要再次接收语音请点「恢复监听」。小米登录失效时，在项目目录运行「重新登录小米.command」。</p>
     <h3>如何让助手记住偏好</h3><p>在「共享设置」里选择助手并开启自动整理。助手会从新增对话中提炼长期偏好，结合已有记忆去重、更新。说「记住我喜欢清淡的菜」可以立即保存。说「清空上下文」可换话题。</p>
+    <h3>如何设置提醒</h3><p>点名助手后说「五分钟后提醒我喝水」或「每天早上八点播报今日简报」。日程使用这台 Mac 的时间，电脑休眠时无法准点播报。用「取消喝水的提醒」可暂停，后台能编辑或删除。</p>
     <h3>记录与隐私</h3><p>共享助手会将按需选取的长期记忆和同一入口的最近几轮对话发给自己的模型接口。可在「共享记忆」中配置独立的记忆分析模型，统一整理各助手收到的新发言和已有记忆。删除对话会取消该轮待整理任务，已保存的长期记忆需单独删除。</p><p>说「这句别记」再加上问题，本机不会记录这一轮。说「开启隐私模式」可同时暂停两个入口的记录、记忆和提醒。提问仍会发送给当前模型。</p></div>`);
 }
 function busy(el,yes){
@@ -604,6 +608,7 @@ async function save(data){
 async function action(btn){
   const {act:name,id}=btn.dataset;
   if(name.startsWith("backup-"))return await backupAction(btn);
+  if(name.startsWith("planner-"))return await plannerAction(btn);
   switch(name){
     case "fallback":fallback(model(id));break;
     case "nav":
@@ -706,6 +711,7 @@ document.addEventListener("submit",async e=>{
   try{
     if(kind==="chat")return await chat(f);
     if(kind==="backup-restore")return await restoreSettings(f);
+    if(kind==="planner-item")return await savePlan(f);
     if(kind==="recognize")return await recognize(f);
     const data=Object.fromEntries(new FormData(f));
     if(kind==="fallback")f.elements.password.value="";

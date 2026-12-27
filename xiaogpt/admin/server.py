@@ -119,6 +119,8 @@ def create_app(runtime: Runtime):
             )
         if request.path == "/api/backup":
             return web.json_response(backup.export_settings(runtime.settings))
+        if request.path == "/api/planner":
+            return web.json_response(runtime.store.planner.public())
         if request.path == "/api/memory":
             return web.json_response(runtime.store.memory.public())
         if request.path == "/api/analysis":
@@ -159,6 +161,8 @@ def create_app(runtime: Runtime):
                 result = await runtime.save(data)
             case "/api/backup":
                 result = backup.preview(runtime.settings, data.get("backup"))
+            case "/api/planner":
+                result = runtime.store.planner.update(data)
             case "/api/memory":
                 result = runtime.store.memory.update(data, runtime.settings)
             case "/api/test":
@@ -199,6 +203,8 @@ def create_app(runtime: Runtime):
         "backup.js",
         "insights.js",
         "insights.css",
+        "planner.js",
+        "planner.css",
     ):
         app.router.add_get("/" + name, static)
     for name in (
@@ -209,6 +215,7 @@ def create_app(runtime: Runtime):
         "analysis",
         "backup",
         "metrics",
+        "planner",
     ):
         app.router.add_get("/api/" + name, get)
     for name in (
@@ -220,6 +227,7 @@ def create_app(runtime: Runtime):
         "delete",
         "memory",
         "backup",
+        "planner",
     ):
         app.router.add_post("/api/" + name, post)
     return app

@@ -1,0 +1,31 @@
+#planner-page .overview-grid>.panel:first-child {min-height:300px}
+#plan-summary .row {gap:14px}
+#plan-summary h2 {margin-top:4px;overflow-wrap:anywhere}
+#plan-summary .danger {margin-top:12px}
+#plan-tabs {padding:16px 20px;border-bottom:1px solid var(--line);gap:4px}
+#plan-tabs button {padding:7px 12px;border-radius:8px;font-size:13px;color:var(--muted);font-weight:540}
+#plan-tabs button:hover {background:var(--soft)}
+#plan-tabs button[aria-pressed=true] {background:var(--tint);color:var(--brand)}
+#plan-tabs button span {font-variant-numeric:tabular-nums}
+.plan-row {padding:18px 22px;gap:14px}
+.plan-row+.plan-row {border-top:1px solid var(--line)}
+.plan-row .grow b {white-space:pre-wrap;overflow-wrap:anywhere}
+.plan-row .grow small {margin-top:4px;font-variant-numeric:tabular-nums;white-space:normal}
+.plan-row.inactive {color:var(--text)}
+.plan-row div.row {gap:1px}
+.plan-row [data-act=planner-delete]:hover {color:var(--danger)}
+#plan-guide {display:grid;gap:11px}
+#plan-guide h3 {margin-top:10px}
+#plan-guide p,#plan-guide small {line-height:1.7;overflow-wrap:anywhere}
+#plan-guide p {color:var(--text);font-size:13px}
+#planner-item .field[hidden] {display:none}
+#planner-item .form-grid:has([hidden]) {grid-template-columns:1fr}
+@media(max-width:650px){
+  #plan-summary .row>small {width:100%}
+  #plan-tabs {padding:12px;justify-content:space-between}
+  #plan-tabs button {padding:8px;font-size:12px}
+  .plan-row {padding:15px 14px;gap:7px}
+  .plan-row .record-icon {display:none}
+  .plan-row .tool {width:31px}
+  .plan-row .grow small {font-size:12px}
+}

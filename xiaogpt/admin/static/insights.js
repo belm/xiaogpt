@@ -66,12 +66,19 @@ function draw(){
       <div class="row"><h2>记忆分析</h2><div class="spacer"></div><a href="#memory">共享记忆 ${i("arrow",15)}</a></div>
       ${stats([["模型请求",s.attempts+" 次"],["提取率",rate(s.changes,s.done)],["失败率",rate(s.failed+s.retries,s.attempts)],["本机整理",s.habits+" 次"]],"pairs")}
       <small>输入 ${fmt(s.input_tokens)} · 输出 ${fmt(s.output_tokens)} Token</small>
-      <small>按保留的最近 ${limit} 条日志统计。成功分析中有 ${s.changes} 批写入记忆。失败率含重试。用量来自 ${s.reported} 次接口报告。</small>
+      <small>按保留的最近 ${limit} 条日志统计。成功分析中有 ${s.changes} 批写入记忆。失败率含重试。${s.reported?`用量来自 ${s.reported} 次接口报告。`:"接口尚未报告用量。"}</small>
     </section><section class="panel inset"><div class="row"><h2>唤醒诊断</h2><div class="spacer"></div><a href="#settings">服务设置 ${i("arrow",15)}</a></div>
       <div class="wake-breakdown">${Object.entries(methods).map(([key,name])=>`<span>${name}<b>${fmt(wake[key]||0)}</b></span>`).join("")}</div>
       <small>${state.settings.wake_diagnostics?"已开启，按天累计次数。":"当前关闭，可在服务设置开启。"}未命中也包含对小爱的普通指令，无法据此推算漏识别率。</small>
     </section></div>
-    <small>按 Mac 本地日期统计已保留的对话。删除记录会同步移除对应耗时。隐私模式暂停采集。</small>`);
+    <section class="panel inset model-usage"><h2>问答模型用量</h2>
+      ${data.models.map(r=>`<div class="row wrap">
+        <div class="grow"><b>${esc(r.model)}</b><small>${r.turns} 轮回答 · ${r.reported} 轮报告用量</small></div>
+        <span>输入 ${fmt(r.input_tokens)}</span><span>输出 ${fmt(r.output_tokens)}</span>
+      </div>`).join("")}
+      <small>仅统计成功回答中接口返回的 Token。未报告的用量显示为「—」，实际费用请以接口账单为准。</small>
+    </section>
+    <small>按 Mac 本地日期统计已保留的对话。删除记录会同步移除对应耗时和用量。隐私模式暂停采集。</small>`);
 }
 
 export async function loadInsights(force=false){

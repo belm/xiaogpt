@@ -8,7 +8,7 @@ import republic
 from republic.events import TextDelta
 
 from xiaogpt.bot import Chatbot
-from .learning import eligible
+from .learning import eligible, token_counts
 from .memory import command
 from .settings import Invalid
 
@@ -21,6 +21,7 @@ class Reply:
         self.query = query
         self.config = bot.config
         self.fallback_from = ""
+        self.usage = None
 
     def _approved(self):
         bot = self.bot
@@ -105,6 +106,7 @@ class Reply:
 
         if not response.text or not response.text.strip():
             raise Invalid("模型返回了空回答")
+        self.usage = token_counts(response)
         if self.bot.first_token_at is None:
             self.bot.first_token_at = time.monotonic()
             yield response.text

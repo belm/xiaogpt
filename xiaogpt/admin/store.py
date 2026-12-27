@@ -8,6 +8,7 @@ from pathlib import Path
 from .learning import eligible
 from .memory import SharedMemory
 from .metrics import Metrics
+from .planner import Planner
 from .privacy import Privacy
 
 
@@ -40,6 +41,7 @@ class Store:
         self.metrics = Metrics(self)
         self.memory = SharedMemory(self.db)
         self.privacy = Privacy(self)
+        self.planner = Planner(self)
 
     @property
     def private(self):
@@ -94,6 +96,7 @@ class Store:
         *,
         learn=False,
         fallback_from="",
+        usage=None,
     ):
         if self.days == 0 or self.private:
             return
@@ -113,6 +116,8 @@ class Store:
                     fallback_from,
                 ),
             ).lastrowid
+            if usage is not None:
+                self.db.execute("INSERT INTO chat_usage VALUES (?,?,?)", (key, *usage))
             if (
                 learn
                 and not fallback_from

@@ -52,6 +52,7 @@ class ConsoleLoginTests(unittest.IsolatedAsyncioTestCase):
             "events",
             "analysis",
             "metrics",
+            "planner",
             "backup",
         ):
             r = await self.client.get("/api/" + path, headers=self.headers)
@@ -69,6 +70,7 @@ class ConsoleLoginTests(unittest.IsolatedAsyncioTestCase):
             "delete",
             "memory",
             "recognize",
+            "planner",
             "backup",
         ):
             self.assertEqual(

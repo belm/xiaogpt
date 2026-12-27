@@ -24,6 +24,10 @@ class Metrics:
         self.store = store
         self.db = store.db
         self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS chat_usage (
+                record_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS voice_timings (
                 record_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
                 poll_ms INTEGER, first_token_ms INTEGER, first_sentence_ms INTEGER,
@@ -105,6 +109,17 @@ class Metrics:
                 (since,),
             )
         ]
+        models = [
+            dict(row)
+            for row in self.db.execute(
+                """
+                SELECT model, count(*) AS turns, count(u.record_id) AS reported,
+                       sum(u.input_tokens) AS input_tokens, sum(u.output_tokens) AS output_tokens
+                  FROM conversations c LEFT JOIN chat_usage u ON u.record_id=c.id
+                 WHERE created>=? AND ok=1 GROUP BY model ORDER BY turns DESC,model""",
+                (since,),
+            )
+        ]
         voice = (
             " FROM voice_timings JOIN conversations ON id=record_id WHERE created>=?"
         )
@@ -134,6 +149,7 @@ class Metrics:
         return {
             "daily": [dict(data, day=day) for day, data in daily.items()],
             "assistants": assistants,
+            "models": models,
             "timings": timings,
             "outcomes": statuses,
             "wake": wakes,

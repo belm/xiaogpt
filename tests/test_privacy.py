@@ -75,6 +75,53 @@ class PrivacyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.sent), 3)
         self.assertEqual(self.store.summary()["total"], 2)
 
+    async def test_spoken_commands_stay_local_and_skip_followup(self):
+        instruction = "五分钟后提醒我带伞"
+        self.assertTrue(self.bot.is_local_command(instruction))
+        self.assertIn("已安排", await self.bot.ask(instruction))
+        self.assertFalse(self.bot.allow_followup)
+        self.assertIn("带伞", await self.web.ask("有哪些提醒"))
+        self.assertIn("暂停", await self.web.ask("取消带伞的提醒"))
+        self.assertFalse(self.store.planner.public()["items"][0]["enabled"])
+        self.assertIn("隐私", await self.web.ask("这句别记，五分钟后提醒我带水"))
+        await self.web.ask("开启隐私模式")
+        self.assertIn("隐私", await self.bot.ask(instruction))
+        self.assertNotIn("带伞", await self.bot.ask("我的提醒"))
+        await self.bot.ask("关闭隐私模式")
+        self.assertTrue(self.bot.is_local_command("这 句 别 记"))
+        self.assertIn("不会保存在本机", await self.bot.ask("这 句 别 记"))
+        self.assertEqual(len(self.store.planner.public()["items"]), 1)
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.store.summary()["total"], 0)
+        self.assertFalse(self.memory.recent("voice"))
+        self.assertFalse(self.memory.notes())
+
+    async def test_usage_respects_privacy_and_deletion(self):
+        async def reported(transport, request):
+            data = completion({}).json()
+            data["usage"] = {"prompt_tokens": 24, "completion_tokens": 7}
+            return httpx2.Response(200, json=data)
+
+        with patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", reported):
+            await self.bot.ask("普通提问")
+            key = self.bot.voice_record_id
+            await self.bot.ask("这句话别记，临时提问")
+        rows = self.store.metrics.public("7")["models"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(
+            (
+                rows[0]["turns"],
+                rows[0]["reported"],
+                rows[0]["input_tokens"],
+                rows[0]["output_tokens"],
+            ),
+            (1, 1, 24, 7),
+        )
+        self.store.delete(key)
+        self.assertEqual(
+            self.store.db.execute("SELECT count(*) FROM chat_usage").fetchone()[0], 0
+        )
+
     async def test_local_forget_scoped_and_confirmed(self):
         await self.bot.ask("你好")
         await self.web.ask("网页")

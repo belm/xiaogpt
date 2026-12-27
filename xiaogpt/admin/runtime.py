@@ -36,8 +36,10 @@ class RecordedBot(Chatbot):
         self.voice_record_id = None
 
     def is_local_command(self, query):
-        return local(query) or (
-            self.memory.active(self.config) and command(query) is not None
+        return (
+            local(query)
+            or self.store.planner.recognizes(query)
+            or (self.memory.active(self.config) and command(query) is not None)
         )
 
     def _messages(self, query):
@@ -98,6 +100,7 @@ class RecordedBot(Chatbot):
                         and not reply.fallback_from
                         and destination == self.memory.destination,
                         fallback_from=reply.fallback_from,
+                        usage=reply.usage if ok else None,
                     )
                 except Exception as exc:
                     logger.error("Failed to save history (%s)", type(exc).__name__)
@@ -117,6 +120,11 @@ class RecordedBot(Chatbot):
         self.answered_by = None
         self.first_token_at = None
         self.voice_record_id = None
+        if self.store.planner.recognizes(query):
+            self.privacy.pending.pop(self.source, None)
+            self.privacy.recorded(self.source, None)
+            self.allow_followup = False
+            return self.store.planner.command(query, private=confidential(query))
         reply = self.privacy.handle(self.config, self.source, query)
         self.allow_followup = not (
             self.store.private or confidential(query) or local(query)
@@ -148,6 +156,7 @@ class Runtime:
         self.store.memory.reconcile(settings.public()["profiles"])
         self.learner = Learner(store, settings)
         self.learning_task = None
+        self.planner_task = None
         self.speaker_cls = speaker_cls
         self.started = time.time()
         self.listener = None
@@ -186,6 +195,8 @@ class Runtime:
     def start(self):
         if self.learning_task is None:
             self.learning_task = asyncio.create_task(self.learner.run())
+        if self.planner_task is None:
+            self.planner_task = asyncio.create_task(self.store.planner.run(self))
         if not self.store.paused and self.listener is None:
             self.phase = "connecting"
             self.listener = asyncio.create_task(self._supervise())
@@ -333,9 +344,10 @@ class Runtime:
         return self.snapshot()
 
     async def close(self):
-        if self.learning_task:
-            self.learning_task.cancel()
-            await asyncio.gather(self.learning_task, return_exceptions=True)
+        tasks = [t for t in (self.learning_task, self.planner_task) if t]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await self._stop()
         await self._close_chats()
         self.store.db.close()

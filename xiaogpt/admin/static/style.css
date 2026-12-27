@@ -83,6 +83,12 @@ button,select,a {touch-action:manipulation}
 #bar b {color:var(--ink);font-weight:550}
 .divider {height:17px;width:1px;background:var(--line);margin:0 9px 0 4px}
 #online {gap:8px;margin-right:6px;font-size:12px}
+@media(max-width:374px) {
+  #bar #online {font-size:0;gap:0;margin-inline:4px}
+  #bar b {white-space:nowrap}
+  #bar .divider {margin-inline:3px}
+  #bar:has(#privacy .btn) .divider {display:none}
+}
 .dot {height:7px;width:7px;border-radius:50%;background:#17b384;box-shadow:0 0 0 3px #1cb78418;display:inline-block}
 .dot.bad {background:var(--danger);box-shadow:none}
 #view {max-width:1510px;margin:auto;padding:30px 36px 44px}
