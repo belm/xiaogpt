@@ -9,7 +9,7 @@ from pathlib import Path
 
 from xiaogpt.bot import Chatbot
 from xiaogpt.xiaogpt import MiGPT
-from .learning import Learner
+from .learning import Learner, extract
 from .memory import command
 from .settings import Invalid, Settings
 from .store import Store
@@ -39,6 +39,7 @@ class RecordedBot(Chatbot):
             self.history.clear()
             self.memory.recent(self.source)
         generation = self.memory.generation[self.source]
+        destination = self.memory.destination
         start = time.monotonic()
         answer = ""
         ok = False
@@ -63,7 +64,7 @@ class RecordedBot(Chatbot):
                     answer or "模型请求失败",
                     elapsed,
                     ok,
-                    learn=current,
+                    learn=current and destination == self.memory.destination,
                 )
             except Exception as exc:
                 logger.error("Failed to save history (%s)", type(exc).__name__)
@@ -229,6 +230,10 @@ class Runtime:
             previous = self.settings.device_settings()
             old_volume = self.settings.raw.get("ai_volume")
             if self.settings.save(data):
+                if data["action"] == "memory_model":
+                    self.store.memory.set_analyzer(self.settings.memory_model)
+                    self.store.event("已更新记忆分析模型")
+                    return self.snapshot()
                 if (
                     data["action"] == "settings"
                     and self.settings.device_settings() == previous
@@ -279,8 +284,20 @@ class Runtime:
                 return await bot.ask(question, **bot.config.gpt_options)
 
     async def test(self, data):
-        bot = Chatbot(self.settings.test_config(data))
+        config = self.settings.test_config(data)
         started = time.monotonic()
+        if data.get("action") == "memory_model":
+            # Test the actual extraction protocol without reading or writing user data.
+            sample = [{"source": "voice", "question": "我家养了一只猫，名字叫豆豆。"}]
+            try:
+                async with asyncio.timeout(45):
+                    await extract(config, [], sample)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise Invalid(
+                    "模型未返回有效的记忆分析结果，请检查模型和接口格式"
+                ) from exc
+            return round((time.monotonic() - started) * 1000)
+        bot = Chatbot(config)
         try:
             async with asyncio.timeout(30):
                 answer = await bot.ask("连通性测试，请只回答「收到」。")

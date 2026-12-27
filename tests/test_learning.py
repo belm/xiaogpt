@@ -20,7 +20,9 @@ class MemoryWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(home.cleanup)
         self.path = Path(home.name) / "test.db"
         self.cfg = Config(api_base="https://one.example/v1", api_key="fake")
-        self.settings = SimpleNamespace(for_profile=lambda pid: self.cfg)
+        self.settings = SimpleNamespace(
+            memory_model=None, for_profile=lambda pid: self.cfg
+        )
         self.open_store()
         self.memory.configure({"main": endpoint(self.cfg.api_base)}, 0, True)
         self.extract = AsyncMock(return_value=[])
@@ -60,6 +62,25 @@ class MemoryWorkerTests(unittest.IsolatedAsyncioTestCase):
         await self.worker.process()
         self.assertEqual(self.extract.await_count, 3)
         self.assertEqual(self.memory.public()["pending"], 0)
+
+    async def test_legacy_queue_and_destination_binding_survive_restart(self):
+        self.record()
+        self.store.db.execute("ALTER TABLE memory_queue DROP COLUMN destination")
+        self.store.db.close()
+        self.open_store()
+        self.assertEqual(len(self.worker.pending()), 1)
+        self.settings.memory_model = {"api_base": "https://analysis.example/v1"}
+        self.memory.set_analyzer(self.settings.memory_model)
+        self.assertFalse(self.worker.pending())
+        self.record()
+        self.store.db.close()
+        self.open_store()
+        self.assertEqual(len(self.worker.pending()), 1)
+        self.store.db.close()
+        self.settings.memory_model = None
+        self.open_store()
+        self.assertFalse(self.worker.pending())
+        self.assertEqual(len(self.store.history()["items"]), 2)
 
     async def test_update_pins_duplicate_and_rejects_unsupported_changes(self):
         self.memory.save_note("喜欢茶", "manual")

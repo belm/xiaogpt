@@ -14,7 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from xiaogpt.admin.runtime import Runtime
 from xiaogpt.admin.server import create_app
-from xiaogpt.admin.settings import Settings
+from xiaogpt.admin.settings import MEMORY_SERVICE, SERVICE, Settings
 from xiaogpt.admin.store import Store
 from xiaogpt.xiaogpt import MiGPT
 
@@ -27,18 +27,18 @@ else:
 class Keyring:
     def __init__(self):
         self.keys = {
-            "https://one.example/v1": "secret-one",
-            "https://two.example/v1": "secret-two",
+            (SERVICE, "https://one.example/v1"): "secret-one",
+            (SERVICE, "https://two.example/v1"): "secret-two",
         }
 
     def get_password(self, service, username):
-        return self.keys.get(username)
+        return self.keys.get((service, username))
 
     def set_password(self, service, username, password):
-        self.keys[username] = password
+        self.keys[service, username] = password
 
     def delete_password(self, service, username):
-        del self.keys[username]
+        del self.keys[service, username]
 
 
 class Speaker(MiGPT):
@@ -234,7 +234,7 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
                     }
                 )
         self.assertEqual(self.path.read_bytes(), original)
-        self.assertEqual(self.ring.get_password("", p["base"]), "secret-one")
+        self.assertEqual(self.ring.get_password(SERVICE, p["base"]), "secret-one")
         new = await self.post(
             "save",
             {
@@ -622,6 +622,192 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("已经戒咖啡", str(answers[-1]))
             self.assertNotIn("早晨喝咖啡", str(answers[-1]))
             self.assertNotIn("咖啡", str(self.store.events()))
+
+    def analyzer(self, **fields):
+        profile = self.cfg.public()["profiles"][1]
+        return {
+            "action": "memory_model",
+            "revision": self.cfg.revision,
+            "mode": "dedicated",
+            "model": profile["model"],
+            "base": profile["base"],
+            "format": profile["format"],
+            **fields,
+        }
+
+    async def test_one_analyzer_for_mixed_turns_without_changing_chat(self):
+        await self.share(automatic=True)
+        await self.memory("save", text="喜欢骑车")
+        speaker = await self.connect()
+        main = speaker._chatbot_for("小弟 小弟")
+        other = speaker._chatbot_for("小欧 小欧")
+        calls = []
+
+        async def respond(transport, request):
+            body = json.loads(request.content)
+            calls.append(
+                (request.url.host, body["model"], request.headers["authorization"])
+            )
+            if body["model"] != "analysis":
+                return completion(body)
+            calls[-1] += (json.loads(body["messages"][1]["content"]),)
+            change = {"id": 0, "text": "习惯喝白茶", "quote": "我习惯喝白茶"}
+            msg = {"role": "assistant", "content": json.dumps({"changes": [change]})}
+            return httpx2.Response(200, json={"choices": [{"message": msg}]})
+
+        with patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", respond):
+            await main.ask("配置前的提问")
+            original = self.cfg.public()["profiles"]
+            saved = await self.post("save", self.analyzer(model="analysis"))
+            self.assertEqual(saved["settings"]["profiles"], original)
+            self.assertIs(speaker, self.rt.speaker)
+            self.assertTrue(self.store.memory.recent("voice"))
+            self.assertEqual(self.store.memory.public()["pending"], 0)
+            await main.ask("我习惯喝白茶")
+            await self.rt.chat("SECOND_KEY", "推荐一下茶具", False)
+            await other.ask("红茶怎么样")
+            await main.ask("白茶呢")
+            with patch("xiaogpt.admin.learning.QUIET", 0):
+                await self.rt.learner.process()
+                await self.rt.learner.process()
+
+        self.assertEqual(
+            [c[1] for c in calls],
+            ["first", "first", "second", "second", "first", "analysis"],
+        )
+        self.assertEqual(
+            calls[-1][:3], ("two.example", "analysis", "Bearer secret-two")
+        )
+        payload = calls[-1][3]
+        self.assertEqual(payload["existing"][0]["text"], "喜欢骑车")
+        self.assertEqual(
+            payload["new"],
+            [
+                {"source": "voice", "text": "我习惯喝白茶"},
+                {"source": "web", "text": "推荐一下茶具"},
+                {"source": "voice", "text": "红茶怎么样"},
+                {"source": "voice", "text": "白茶呢"},
+            ],
+        )
+        self.assertEqual(self.store.memory.notes()[0]["text"], "习惯喝白茶")
+        self.assertEqual(self.store.memory.public()["pending"], 0)
+        self.assertEqual(self.store.summary()["total"], 5)
+
+    async def test_analyzer_snapshot_private_key_and_no_fallback(self):
+        self.assertIsNone(self.cfg.public()["memory_model"])
+        for fields in (
+            {"mode": None},
+            {"base": "https://other.example/v1"},
+            {"base": "https://user:pass@other.example", "key": "test"},
+            {"model": ""},
+            {"format": "invalid"},
+            {"key": "bad key"},
+        ):
+            await self.post("save", self.analyzer(**fields), 400)
+        data = self.analyzer(key="private-analyzer", format="responses")
+        saved = await self.post("save", data)
+        await self.post("save", data, 400)
+        self.assertNotIn("private-analyzer", str(saved) + self.path.read_text())
+        self.assertEqual(self.cfg.for_profile("SECOND_KEY").api_key, "secret-two")
+        with patch("xiaogpt.admin.settings.os.replace", side_effect=OSError):
+            with self.assertRaises(OSError):
+                self.cfg.save(self.analyzer(key="replacement"))
+        await self.post("save", self.analyzer(model="dedicated", format="responses"))
+        profile = self.cfg.public()["profiles"][1]
+        await self.post(
+            "save",
+            {
+                **profile,
+                "revision": self.cfg.revision,
+                "action": "profile",
+                "model": "changed",
+            },
+        )
+        config = Settings(self.path, self.ring).memory_config()
+        self.assertEqual(
+            (config.model, config.api_key, config.api_format),
+            ("openai:dedicated", "private-analyzer", "responses"),
+        )
+        self.ring.delete_password(MEMORY_SERVICE, config.api_base)
+        self.cfg.reload_keys()
+        self.assertFalse(self.cfg.public()["memory_model"]["has_key"])
+        await self.share(automatic=True)
+        self.store.record(
+            "voice", self.cfg.config(), "我常喝茶", "好", 10, True, learn=True
+        )
+        with (
+            patch("xiaogpt.admin.learning.QUIET", 0),
+            patch("xiaogpt.admin.learning.extract") as extract,
+        ):
+            await self.rt.learner.process()
+            extract.assert_not_awaited()
+        self.assertEqual(self.rt.learner.pending()[0]["attempts"], 1)
+        await self.post("save", self.analyzer(mode="original"))
+        self.assertFalse(self.rt.learner.pending())
+        self.assertIsNone(Settings(self.path, self.ring).memory_model)
+
+    async def test_analyzer_preview_uses_only_sample_and_never_saves(self):
+        await self.memory("save", text="已有记忆")
+        self.store.record("voice", self.cfg.config(), "私密提问", "私密回答", 10, True)
+        data = self.analyzer(base="https://new.example/v1", key="test-only")
+        content = '{"changes":[]}'
+
+        async def respond(transport, request):
+            self.assertEqual(request.url.host, "new.example")
+            self.assertEqual(request.headers["authorization"], "Bearer test-only")
+            payload = json.loads(json.loads(request.content)["messages"][1]["content"])
+            self.assertEqual(payload["existing"], [])
+            self.assertNotIn("私密", str(payload))
+            msg = {"role": "assistant", "content": content}
+            return httpx2.Response(200, json={"choices": [{"message": msg}]})
+
+        with patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", respond):
+            self.assertIn("elapsed", await self.post("test", data))
+            content = "ok"
+            await self.post("test", data, 400)
+        self.assertIsNone(self.cfg.memory_model)
+        self.assertNotIn("test-only", str(self.ring.keys))
+        self.assertEqual(self.store.summary()["total"], 1)
+        self.assertEqual(len(self.store.memory.notes()), 1)
+
+    async def test_switch_mid_voice_reply_keeps_context_without_forwarding(self):
+        await self.share(automatic=True)
+        bot = (await self.connect())._chatbot_for("小弟 小弟")
+
+        async def respond(transport, request):
+            await self.post("save", self.analyzer())
+            return completion(json.loads(request.content))
+
+        with patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", respond):
+            await bot.ask("切换前的发言")
+        self.assertFalse(self.rt.learner.pending())
+        self.assertEqual(len(self.store.memory.recent("voice")), 1)
+        self.assertEqual(self.store.summary()["total"], 1)
+
+    async def test_switch_while_analyzing_drops_stale_results(self):
+        await self.share(automatic=True)
+        await self.post("save", self.analyzer())
+        self.store.record(
+            "web", self.cfg.config(), "我常喝茶", "好", 10, True, learn=True
+        )
+
+        async def switch(*_):
+            await self.post("save", self.analyzer(model="new-model"))
+            return [(None, "旧结果")]
+
+        with (
+            patch("xiaogpt.admin.learning.QUIET", 0),
+            patch("xiaogpt.admin.learning.extract", side_effect=switch) as extract,
+        ):
+            await self.rt.learner.process()
+            extract.assert_awaited_once()
+        self.assertEqual(len(self.rt.learner.pending()), 1)
+        self.assertFalse(self.store.memory.notes())
+        await self.post(
+            "save", self.analyzer(base="https://different.example/v1", key="custom")
+        )
+        self.assertFalse(self.rt.learner.pending())
+        self.assertEqual(self.store.summary()["total"], 1)
 
     async def test_learning_disabled_revoked_or_not_recording(self):
         await self.share(automatic=True)

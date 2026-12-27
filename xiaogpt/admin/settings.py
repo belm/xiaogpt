@@ -17,6 +17,7 @@ from xiaogpt.keywords import KeywordMatcher, alias_list, uses_pinyin
 from .tailnet import bypass_model_proxy
 
 SERVICE = "xiaomi-sound.llm"
+MEMORY_SERVICE = SERVICE + ".memory"
 FLAGS = ("mute_xiaoai", "stream", "use_command")
 RETENTION = (0, 7, 30, 90, 365)
 
@@ -34,6 +35,15 @@ def field(data, name, maximum, label, *, required=True):
     ):
         raise Invalid(f"请检查{label}，最多 {maximum} 个字符")
     return value.strip()
+
+
+def validate_key(data, saved):
+    key = field(data, "key", 2048, "API 密钥", required=False)
+    if key and (not key.isascii() or not key.isprintable() or re.search(r"\s", key)):
+        raise Invalid("请检查 API 密钥格式")
+    if not key and not saved:
+        raise Invalid("该接口未保存密钥，请填写新密钥")
+    return key
 
 
 def validate_profile(data, original):
@@ -60,6 +70,16 @@ def validate_profile(data, original):
         raise Invalid(
             "最多填写 10 个别名，每个限 40 个字，可用文字、数字、空格和短横线"
         )
+    return keyword, {
+        "assistant_name": name,
+        "keyword_match": mode,
+        "keyword_aliases": list(dict.fromkeys(s.strip() for s in aliases)),
+        **validate_model(data),
+        "prompt": field(data, "prompt", 4000, "系统提示词", required=False),
+    }
+
+
+def validate_model(data):
     model = field(data, "model", 160, "模型 ID").removeprefix("openai:")
     if not re.fullmatch(r"[\w./:+-]+", model):
         raise Invalid("模型 ID 格式不正确")
@@ -82,15 +102,15 @@ def validate_profile(data, original):
     fmt = data.get("format", "chat")
     if fmt not in ("chat", "responses"):
         raise Invalid("请检查接口格式")
-    prompt = field(data, "prompt", 4000, "系统提示词", required=False)
-    return keyword, {
-        "assistant_name": name,
-        "keyword_match": mode,
-        "keyword_aliases": list(dict.fromkeys(s.strip() for s in aliases)),
-        "api_base": base,
-        "model": "openai:" + model,
-        "api_format": fmt,
-        "prompt": prompt,
+    return {"api_base": base, "model": "openai:" + model, "api_format": fmt}
+
+
+def public_model(item, key):
+    return {
+        "base": item["api_base"],
+        "model": item["model"].removeprefix("openai:"),
+        "format": item.get("api_format", "chat"),
+        "has_key": bool(key),
     }
 
 
@@ -117,19 +137,33 @@ class Settings:
         if isinstance(self.raw.get("keyword"), str):
             self.raw["keyword"] = [self.raw["keyword"]]
         self.revision = secrets.token_hex(8)
-        self.keys = {}
         self.reload_keys()
 
+    @property
+    def memory_model(self):
+        return self.raw.get("memory_model")
+
+    def _read_key(self, service, base):
+        bypass_model_proxy(base)
+        try:
+            return self.ring.get_password(service, base) or ""
+        except Exception:
+            return ""
+
     def reload_keys(self):
-        keys = {}
-        for _, _, item in profiles(self.raw):
+        self.keys = {
+            p["api_base"]: self._read_key(SERVICE, p["api_base"])
+            for _, _, p in profiles(self.raw)
+        }
+        self.memory_key = ""
+        if self.memory_model is not None:
+            item = self.memory_model
             base = item["api_base"]
-            bypass_model_proxy(base)
-            try:
-                keys[base] = self.ring.get_password(SERVICE, base) or ""
-            except Exception:
-                keys[base] = ""
-        self.keys = keys
+            service = MEMORY_SERVICE if item.get("separate_key") else SERVICE
+            if service == SERVICE and base in self.keys:
+                self.memory_key = self.keys[base]
+            else:
+                self.memory_key = self._read_key(service, base)
 
     def device_settings(self):
         return {
@@ -151,15 +185,17 @@ class Settings:
                     "keyword_aliases": alias_list(item.get("keyword_aliases", [])),
                     "uses_pinyin": uses_pinyin(kw, mode),
                     "name": item.get("assistant_name", kw),
-                    "base": item["api_base"],
-                    "model": item["model"].removeprefix("openai:"),
-                    "format": item.get("api_format", "chat"),
+                    **public_model(item, self.keys.get(item["api_base"])),
                     "prompt": item.get("prompt", self.raw.get("prompt", "")),
-                    "has_key": bool(self.keys.get(item["api_base"])),
                 }
             )
         return {
             "profiles": rows,
+            "memory_model": (
+                public_model(self.memory_model, self.memory_key)
+                if self.memory_model is not None
+                else None
+            ),
             "revision": self.revision,
             "ai_volume": self.raw.get("ai_volume"),
             **self.device_settings(),
@@ -216,13 +252,7 @@ class Settings:
                 raise Invalid("助手名称已被使用")
             if kw == word:
                 raise Invalid("触发词与其他助手重复")
-        key = field(data, "key", 2048, "API 密钥", required=False)
-        if key and (
-            not key.isascii() or not key.isprintable() or re.search(r"\s", key)
-        ):
-            raise Invalid("请检查 API 密钥格式")
-        if not key and not self.keys.get(item["api_base"]):
-            raise Invalid("该接口未保存密钥，请填写新密钥")
+        key = validate_key(data, self.keys.get(item["api_base"]))
         if pid == "main":
             raw.update(item, keyword=[word, *raw["keyword"][1:]])
         else:
@@ -240,7 +270,36 @@ class Settings:
             raise Invalid("触发词或别名与其他助手重复或同音，请换一种说法")
         return raw, item, key
 
+    def prepare_memory_model(self, data):
+        item = validate_model(data)
+        base = item["api_base"]
+        current = self.memory_model or {}
+        same = base == current.get("api_base")
+        saved = self.memory_key if same else self.keys.get(base)
+        key = validate_key(data, saved)
+        if key or (same and current.get("separate_key")):
+            item["separate_key"] = True
+        return item, key, saved
+
+    def memory_config(self, data=None):
+        if data is None:
+            item, key = self.memory_model, self.memory_key
+        else:
+            item, new_key, saved = self.prepare_memory_model(data)
+            key = new_key or saved
+            bypass_model_proxy(item["api_base"])
+        if item is None or not key:
+            # Config would otherwise look up a provider key in the environment.
+            raise Invalid("请为记忆分析模型设置密钥")
+        return Config(
+            **{k: item[k] for k in ("api_base", "api_format", "model")},
+            api_key=key,
+            prompt="",
+        )
+
     def test_config(self, data):
+        if data.get("action") == "memory_model":
+            return self.memory_config(data)
         _, item, key = self.prepare_profile(data)
         return Config(
             **{k: item[k] for k in ("api_base", "api_format", "model", "prompt")},
@@ -252,7 +311,18 @@ class Settings:
             raise Invalid("配置已更新，请刷新后再编辑")
         raw = deepcopy(self.raw)
         key = base = ""
+        service = SERVICE
         match data.get("action"):
+            case "memory_model":
+                if data.get("mode") == "original":
+                    raw.pop("memory_model", None)
+                elif data.get("mode") == "dedicated":
+                    item, key, _ = self.prepare_memory_model(data)
+                    raw["memory_model"] = item
+                    base = item["api_base"]
+                    service = MEMORY_SERVICE
+                else:
+                    raise Invalid("请选择记忆分析方式")
             case "profile":
                 raw, item, key = self.prepare_profile(data)
                 base = item["api_base"]
@@ -295,7 +365,7 @@ class Settings:
         if raw == self.raw and not key:
             return False
         # Write the new file first. A Keychain error must not replace the working config.
-        old_key = self.ring.get_password(SERVICE, base) if key else None
+        old_key = self.ring.get_password(service, base) if key else None
         with tempfile.NamedTemporaryFile(
             dir=self.path.parent, mode="w", encoding="utf-8", delete=False
         ) as tmp:
@@ -306,16 +376,16 @@ class Settings:
                 os.fsync(tmp.fileno())
                 try:
                     if key:
-                        self.ring.set_password(SERVICE, base, key)
+                        self.ring.set_password(service, base, key)
                     os.replace(temp, self.path)
                 except Exception:
                     # macOS keyring replaces a password by deleting the previous item.
                     if key:
-                        saved = self.ring.get_password(SERVICE, base)
+                        saved = self.ring.get_password(service, base)
                         if old_key and saved != old_key:
-                            self.ring.set_password(SERVICE, base, old_key)
+                            self.ring.set_password(service, base, old_key)
                         elif not old_key and saved == key:
-                            self.ring.delete_password(SERVICE, base)
+                            self.ring.delete_password(service, base)
                     raise
             finally:
                 temp.unlink(missing_ok=True)

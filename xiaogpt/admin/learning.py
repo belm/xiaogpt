@@ -10,7 +10,7 @@ from itertools import groupby
 import republic
 
 from xiaogpt.bot import Chatbot
-from .memory import CREDENTIAL, MAX_NOTE
+from .memory import CREDENTIAL, MAX_NOTE, endpoint
 from .settings import Invalid
 
 logger = logging.getLogger(__name__)
@@ -107,6 +107,7 @@ class Learner:
         self.memory = store.memory
         self.db = store.db
         self.settings = settings
+        self.memory.set_analyzer(settings.memory_model)
 
     async def run(self):
         while True:
@@ -141,18 +142,32 @@ class Learner:
             and now - rows[-1]["created"] < QUIET
         ):
             return
-        # Preserve the order of corrections, including A -> B -> A switches.
-        # Only send each provider the statements it originally answered.
-        for pid, group in groupby(rows, key=lambda r: r["profile"]):
+        # A single analyzer can process A -> B -> A in chronological order.
+        # In the original mode keep each provider's statements separate.
+        groups = (
+            [(None, rows)]
+            if self.memory.destination
+            else groupby(rows, key=lambda r: r["profile"])
+        )
+        for pid, group in groups:
             batch = list(group)
             ids = [r["record_id"] for r in batch]
-            if not self.current(ids) or pid not in self.memory.members:
+            if not self.current(ids) or any(
+                r["profile"] not in self.memory.members
+                or r["destination"] != self.memory.destination
+                for r in batch
+            ):
                 return
             revision = self.memory.revision
             try:
-                config = self.settings.for_profile(pid)
-                if not self.memory.active(config):
-                    return
+                if pid is None:
+                    config = self.settings.memory_config()
+                    if endpoint(config.api_base) != self.memory.destination:
+                        return
+                else:
+                    config = self.settings.for_profile(pid)
+                    if not self.memory.active(config):
+                        return
                 async with asyncio.timeout(45):
                     changes = await extract(config, self.memory.notes(), batch)
             except Exception:

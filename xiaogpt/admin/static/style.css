@@ -154,8 +154,14 @@ time {font-variant-numeric:tabular-nums;font-size:12px;white-space:nowrap}
 .hint .ico {color:var(--brand)}
 
 /* Shared memory */
-.sharing {display:grid;gap:15px}
+.sharing {display:grid;grid-template-columns:minmax(0,1fr);gap:15px}
 .sharing p,.contexts p {font-size:13px;color:var(--muted);line-height:1.8}
+.analyzer {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;border-top:1px solid var(--line);padding-top:15px}
+.analyzer .grow small {margin-top:2px;font-size:12px}
+#sharing .setting {overflow-wrap:anywhere}
+#analyzer-fields {padding:0;margin:16px 0;border:0;min-width:0}
+#analyzer-fields:disabled,#memory_model [hidden] {display:none}
+#memory_model small {line-height:1.7}
 .person {display:flex;align-items:center;gap:9px;border:1px solid var(--line);border-radius:13px;padding:6px 14px 6px 7px;font-weight:550;overflow-wrap:anywhere;max-width:100%}
 .person .logo,.member .logo {width:32px;height:32px;border-radius:9px;flex-shrink:0}
 .person svg,.member .logo svg {width:21px;height:21px}

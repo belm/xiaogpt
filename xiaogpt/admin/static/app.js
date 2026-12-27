@@ -143,6 +143,7 @@ async function loadMemory(){
   memoryData=data;
   const {members,rounds,items,recent,limits,automatic,pending}=data;
   const people=state.settings.profiles.filter(p=>members.includes(p.id));
+  const analyzer=state.settings.memory_model;
   const example=people[0]?.keyword.replaceAll(" ","")||"小弟";
   const learning=automatic&&people.length&&state.settings.days;
   const status=!automatic?"自动整理已关闭":!people.length?"等待选择助手":!state.settings.days?"已暂停 · 对话记录已关闭":pending?`待整理 ${pending} 轮`:"自动整理已开启";
@@ -168,6 +169,13 @@ async function loadMemory(){
     <div class="row wrap"><h2>共享助手</h2><span class="tag">${i(pending?"clock":"spark",15)}${status}</span><div class="spacer"></div>${act("sharing","共享设置","settings")}</div>
     <div class="row wrap">${people.map(p=>`<span class="person">${logo(p.model)}${esc(p.name)}</span>`).join("")||"<small>尚未开启，请先选择共享记忆的助手。</small>"}</div>
     <p>每次提问时，当前助手的模型接口会收到全部长期记忆${rounds?"和同一入口的最近 "+rounds+" 轮对话":""}。请勿保存敏感信息。</p>
+    <div class="analyzer">
+      <div class="row"><h2>记忆分析模型</h2><div class="spacer"></div>${act("analyzer","配置模型","edit")}</div>
+      <div class="row">${analyzer?`${logo(analyzer.model)}<div class="grow"><b>${esc(analyzer.model)}</b>
+        <small title="${esc(analyzer.base)}">${esc(analyzer.base)}</small></div>${analyzer.has_key?"":'<span class="danger">缺少密钥</span>'}`:
+        `<span class="tag">${i("bot",15)}由原助手分别整理</span>`}</div>
+      <p>${analyzer?"自动整理时，所有共享助手收到的新发言和已有长期记忆会分批发送到这个接口。":"自动整理时，各助手只分析自己收到的新发言，并对照已有长期记忆。可配置一个模型统一整理。"}</p>
+    </div>
   </section><div class="overview-grid">
     <section class="panel notes"><div class="panel-title wrap"><h2>长期记忆 <small class="count">${items.length} / ${limits.count}</small></h2>
     <small>${count} / ${limits.total} 字</small></div>
@@ -190,6 +198,8 @@ function editNote(item,fromRecord=false){
 }
 function sharingOptions(){
   const m=memoryData;
+  const analyzer=state.settings.memory_model;
+  const target=analyzer?`统一交给 ${esc(analyzer.model)}（${esc(analyzer.base)}）整理`:"由各助手分别整理";
   pop("共享设置",`<form id="sharing">
     <input type="hidden" name="revision" value="${esc(m.revision)}">
     <input type="hidden" name="settings_revision" value="${esc(state.settings.revision)}">
@@ -198,7 +208,7 @@ function sharingOptions(){
     <input type="checkbox" name="members" value="${esc(p.id)}" ${m.members.includes(p.id)?"checked":""}></label>`).join("")}
     <label class="field">每个入口共享的最近对话<select name="rounds">${options({0:"仅共享长期记忆",3:"最近 3 轮",5:"最近 5 轮",10:"最近 10 轮"},m.rounds)}</select></label>
     <small>保存设置会清空最近上下文，保留长期记忆和历史记录。</small>
-    ${toggle("automatic","自动整理长期记忆","将新增的用户发言和已有记忆分批交给原助手的模型整理，可能产生额外费用。需开启对话记录。关闭将取消待整理任务。",m.automatic)}
+    ${toggle("automatic","自动整理长期记忆",`共享助手收到的新发言和已有记忆${target}，可能产生额外费用。需开启对话记录。关闭将取消待整理任务。`,m.automatic)}
     <small>自动提炼的内容可更新，空间不足时优先淘汰最早的自动记忆。手动保存或编辑的内容受保护。</small></div>
     <div class="dialog-actions"><div class="spacer"></div>${saveButton("保存共享设置")}</div></form>`);
 }
@@ -320,6 +330,59 @@ function pop(name,content,cls=""){
   dialog.innerHTML=`<div class="dialog-title"><h2>${esc(name)}</h2>${tool("close","关闭","close")}</div>${content}`;
   if(!dialog.open)dialog.showModal();
 }
+function modelFields(p){
+  return `<div class="form-grid">${input("model","模型 ID",p.model,'required maxlength="160" placeholder="填写服务商提供的模型 ID"')}
+    <label class="field">接口格式<select name="format">${options({chat:"Chat Completions",responses:"Responses"},p.format)}</select></label></div>
+    ${input("base","API 地址",p.base,'type="url" required maxlength="512" placeholder="https://example.com/v1"')}
+    ${input("key","API 密钥","",`type="password" autocomplete="new-password" placeholder="${p.has_key?"已保存，留空保持不变":"输入对应接口的密钥"}" maxlength="2048"`)}`;
+}
+function editAnalyzer(){
+  const {profiles,memory_model:p,revision}=state.settings;
+  pop("记忆分析模型",`<form id="memory_model" autocomplete="off">
+    <input type="hidden" name="revision" value="${esc(revision)}">
+    <div class="form-body">
+      <div class="form-grid">
+        <label class="field">分析方式<select name="mode">${options({original:"由原助手分别整理",dedicated:"统一使用独立模型"},p?"dedicated":"original")}</select></label>
+        <label class="field">快速填入<select id="analyzer-preset">${options({"":"从语音助手填入…",...Object.fromEntries(profiles.map(a=>[a.id,a.name+" · "+a.model]))},"")}</select></label>
+      </div>
+      <small id="analyzer-scope"></small>
+      <fieldset id="analyzer-fields">${modelFields(p||{format:"chat"})}
+        <small>留空可沿用同一地址的密钥。新填的密钥单独存入 macOS 钥匙串，只供记忆分析使用。</small>
+        <small>测试分析只发送虚构样例，不会读取或写入实际记忆。</small>
+      </fieldset>
+      <small>切换分析方式或接口地址会取消待整理任务。对话记录、最近上下文和长期记忆均保留。</small>
+    </div>
+    <div class="dialog-actions"><div class="spacer"></div>${act("test","测试分析","pulse")}${saveButton("保存设置")}</div>
+  </form>`);
+  const form=$("#memory_model"), fields=form.elements;
+  const updateKey=()=>{
+    const base=fields.base.value.trim().replace(/\/+$/,"");
+    const saved=base===p?.base?p:profiles.find(a=>a.base===base);
+    fields.key.placeholder=saved?.has_key?"已保存，留空沿用此接口密钥":"输入对应接口的密钥";
+  };
+  const updateMode=()=>{
+    const single=fields.mode.value==="dedicated";
+    $("#analyzer-fields").disabled=!single;
+    form.querySelector('[data-act="test"]').hidden=!single;
+    $("#analyzer-scope").textContent=single?
+      "自动整理时，所有共享助手的新发言和已有记忆都会发给此模型。模型设置独立保存，不影响日常回答。":
+      "自动整理时，各助手分别处理自己收到的新发言和已有记忆。";
+    updateKey();
+  };
+  $("#analyzer-preset").onchange=e=>{
+    const source=profiles.find(a=>a.id===e.target.value);
+    if(!source)return;
+    fields.mode.value="dedicated";
+    for(const name of ["model","format","base"])fields[name].value=source[name];
+    fields.key.value="";
+    e.target.value="";
+    updateMode();
+    fields.model.focus();
+  };
+  fields.mode.onchange=updateMode;
+  fields.base.oninput=updateKey;
+  updateMode();
+}
 function edit(p){
   const existing=!!p;
   p=p||{name:"",keyword:"",model:"",format:"chat",prompt:"你是小爱音箱上的语音助手。请用简短自然的中文回答，不要使用 Markdown 或网址。"};
@@ -330,10 +393,7 @@ function edit(p){
     <div class="form-grid"><label class="field">匹配方式<select name="keyword_match">${options({auto:"自动（重叠词按同音匹配）",pinyin:"同音匹配（忽略声调）",exact:"精确匹配"},p.keyword_match||"auto")}</select></label>
     ${input("keyword_aliases","触发词别名（可选）",(p.keyword_aliases||[]).join("，"),'maxlength="409" placeholder="多个完整别名用逗号分隔"')}</div>
     <small>自动模式下，即使小爱把「小欧小欧」听成「小鸥小欧」，也能触发。其他读音可添加完整别名，如「小奥小奥」。别名按文字匹配。</small>
-    <div class="form-grid">${input("model","模型 ID",p.model,'required maxlength="160" placeholder="填写服务商提供的模型 ID"')}
-    <label class="field">接口格式<select name="format">${options({chat:"Chat Completions",responses:"Responses"},p.format)}</select></label></div>
-    ${input("base","API 地址",p.base,'type="url" required maxlength="512" placeholder="https://example.com/v1"')}
-    ${input("key","API 密钥","",`type="password" autocomplete="new-password" placeholder="${p.has_key?"已保存，留空保持不变":"输入对应接口的密钥"}" maxlength="2048"`)}
+    ${modelFields(p)}
     <small>密钥按接口地址存入 macOS 钥匙串。同一地址共用密钥。</small>
     <label class="field">系统提示词<textarea name="prompt" rows="4" maxlength="4000">${esc(p.prompt)}</textarea></label>
     <p class="form-note"></p></div>
@@ -422,7 +482,7 @@ function help(){
     <h3>如何调整回答音量</h3><p>在「服务设置」里将「AI 回答音量」改为「自定义」，调节后保存。所有助手共用该设置，播完会恢复原音量。设为 0% 时仍会生成回答，但不会播报 AI 提示和回答。</p>
     <h3>如何管理服务</h3><p>Mac 登录后，XiaoGPT 会在后台启动。关闭网页不会停止监听。暂停状态会保留，要再次接收语音请点「恢复监听」。小米登录失效时，在项目目录运行「重新登录小米.command」。</p>
     <h3>如何让助手记住偏好</h3><p>在「共享设置」里选择助手并开启自动整理。助手会从新增对话中提炼长期偏好，结合已有记忆去重、更新。说「记住我喜欢清淡的菜」可以立即保存。说「清空上下文」可换话题。</p>
-    <h3>记录与隐私</h3><p>共享助手会将长期记忆和同一入口的最近几轮对话发给自己的模型接口。自动整理会额外调用原助手的接口。删除对话会取消该轮待整理任务，已保存的长期记忆需单独删除。</p></div>`);
+    <h3>记录与隐私</h3><p>共享助手会将长期记忆和同一入口的最近几轮对话发给自己的模型接口。可在「共享记忆」中配置独立的记忆分析模型，统一整理各助手收到的新发言和已有记忆。删除对话会取消该轮待整理任务，已保存的长期记忆需单独删除。</p></div>`);
 }
 function busy(el,yes){
   if(!el)return;
@@ -476,6 +536,7 @@ async function action(btn){
         await changeMemory({action:"delete",id:Number(id),revision:memoryData.revision},"已删除记忆");
       break;
     case "sharing":sharingOptions();break;
+    case "analyzer":editAnalyzer();break;
     case "preview-context":previewContext(id);break;
     case "clear-context":
       if(confirm("清空"+sources[id]+"上下文？长期记忆和对话记录会保留。"))
@@ -483,9 +544,9 @@ async function action(btn){
       break;
     case "copy":await copyAnswer();break;
     case "test":{
-      const data=id?model(id):Object.fromEntries(new FormData($("#profile")));
+      const data=id?model(id):{...Object.fromEntries(new FormData(btn.form)),action:btn.form.getAttribute("id")};
       const res=await api("test",data);
-      toast("连接成功，用时 "+seconds(res.elapsed)+" 秒");
+      toast((data.action==="memory_model"?"分析测试通过":"连接成功")+"，用时 "+seconds(res.elapsed)+" 秒");
       break;
     }
     case "remove":

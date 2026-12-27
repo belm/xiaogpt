@@ -60,9 +60,16 @@ class SharedMemory:
             CREATE TABLE IF NOT EXISTS memory_queue (
                 record_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
                 profile TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
-                retry_at REAL NOT NULL DEFAULT 0
+                retry_at REAL NOT NULL DEFAULT 0, destination TEXT NOT NULL DEFAULT ''
             );
         """)
+        if "destination" not in {
+            r["name"] for r in db.execute("PRAGMA table_info(memory_queue)")
+        }:
+            db.execute(
+                "ALTER TABLE memory_queue ADD COLUMN destination TEXT NOT NULL DEFAULT ''"
+            )
+        self.destination = ""
         row = db.execute("SELECT members,rounds FROM sharing WHERE id=1").fetchone()
         self.members = json.loads(row["members"]) if row else {}
         self.rounds = row["rounds"] if row else 5
@@ -74,6 +81,14 @@ class SharedMemory:
 
     def active(self, config):
         return self.members.get(config.profile_id) == endpoint(config.api_base)
+
+    def set_analyzer(self, model):
+        # A queued statement may only go to the endpoint approved when it was recorded.
+        self.destination = endpoint(model["api_base"]) if model is not None else ""
+        self.db.execute(
+            "DELETE FROM memory_queue WHERE destination<>?", (self.destination,)
+        )
+        self.changed(clear=False)
 
     def configure(self, members, rounds, automatic=None):
         if automatic is None:

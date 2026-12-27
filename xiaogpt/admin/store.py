@@ -93,8 +93,8 @@ class Store:
                 and eligible(question, answer)
             ):
                 self.db.execute(
-                    "INSERT INTO memory_queue (record_id,profile) VALUES (?,?)",
-                    (key, config.profile_id),
+                    "INSERT INTO memory_queue (record_id,profile,destination) VALUES (?,?,?)",
+                    (key, config.profile_id, self.memory.destination),
                 )
             return key
 
