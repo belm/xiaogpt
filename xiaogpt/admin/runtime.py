@@ -9,6 +9,7 @@ from pathlib import Path
 
 from xiaogpt.bot import Chatbot
 from xiaogpt.xiaogpt import MiGPT
+from .memory import command
 from .settings import Invalid, Settings
 from .store import Store
 
@@ -20,9 +21,23 @@ class RecordedBot(Chatbot):
         super().__init__(config)
         self.store = store
         self.source = source
+        self.memory = store.memory
+
+    def is_local_command(self, query):
+        return self.memory.active(self.config) and command(query) is not None
+
+    def _messages(self, query):
+        if self.memory.active(self.config):
+            return self.memory.messages(self.config, self.source, query)
+        return super()._messages(query)
 
     @contextmanager
     def measure(self, query):
+        shared = self.memory.active(self.config)
+        if shared:
+            self.history.clear()
+            self.memory.recent(self.source)
+        generation = self.memory.generation[self.source]
         start = time.monotonic()
         answer = ""
         ok = False
@@ -38,7 +53,7 @@ class RecordedBot(Chatbot):
         finally:
             elapsed = round((time.monotonic() - start) * 1000)
             try:
-                self.store.record(
+                record_id = self.store.record(
                     self.source,
                     self.config,
                     query,
@@ -48,12 +63,27 @@ class RecordedBot(Chatbot):
                 )
             except Exception as exc:
                 logger.error("Failed to save history (%s)", type(exc).__name__)
+                record_id = None
+            if shared:
+                self.history.clear()
+                # A reset or permission change during streaming wins.
+                if ok and generation == self.memory.generation[self.source]:
+                    self.memory.append(
+                        self.source, self.config, query, answer, record_id
+                    )
 
     async def ask(self, query, **options):
+        if self.memory.active(self.config):
+            if reply := self.memory.local_answer(query, self.source):
+                return reply
         with self.measure(query):
             return await super().ask(query, **options)
 
     async def ask_stream(self, query, **options):
+        if self.memory.active(self.config):
+            if reply := self.memory.local_answer(query, self.source):
+                yield reply
+                return
         with self.measure(query):
             async for part in super().ask_stream(query, **options):
                 yield part
@@ -65,6 +95,7 @@ class Runtime:
         self.store = store
         self.store.days = settings.raw.get("history_days", 30)
         self.store.expire()
+        self.store.memory.reconcile(settings.public()["profiles"])
         self.speaker_cls = speaker_cls
         self.started = time.time()
         self.listener = None
@@ -96,6 +127,7 @@ class Runtime:
             "stats": self.store.summary(),
             "recent": self.store.history(limit=5)["items"],
             "settings": self.settings.public(),
+            "sharing": self.store.memory.summary(),
         }
 
     def start(self):
@@ -204,6 +236,8 @@ class Runtime:
                     return self.snapshot()
                 self.store.days = self.settings.raw.get("history_days", 30)
                 self.store.expire()
+                self.store.memory.reconcile(self.settings.public()["profiles"])
+                self.store.memory.clear()
                 await self._stop()
                 await self._close_chats()
                 self.store.event(
@@ -229,6 +263,8 @@ class Runtime:
             bot = self.web_bots[pid]
             if reset:
                 bot.history.clear()
+                if self.store.memory.active(bot.config):
+                    self.store.memory.clear("web")
             async with asyncio.timeout(75):
                 return await bot.ask(question, **bot.config.gpt_options)
 

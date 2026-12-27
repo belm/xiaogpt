@@ -99,6 +99,8 @@ def create_app(runtime: Runtime):
             return web.json_response(runtime.snapshot())
         if request.path == "/api/events":
             return web.json_response(runtime.store.events())
+        if request.path == "/api/memory":
+            return web.json_response(runtime.store.memory.public())
         before = request.query.get("before", "0")
         if not before.isascii() or not before.isdigit() or len(before) > 16:
             raise Invalid("无效的记录位置")
@@ -120,6 +122,8 @@ def create_app(runtime: Runtime):
                 result = runtime.snapshot()
             case "/api/save":
                 result = await runtime.save(data)
+            case "/api/memory":
+                result = runtime.store.memory.update(data, runtime.settings)
             case "/api/test":
                 result = {"elapsed": await runtime.test(data)}
             case "/api/recognize":
@@ -144,8 +148,8 @@ def create_app(runtime: Runtime):
     app.cleanup_ctx.append(lifetime)
     for name in ("", "app.js", "style.css", "icons.js", "wave.js", "mark.svg"):
         app.router.add_get("/" + name, static)
-    for name in ("status", "history", "events"):
+    for name in ("status", "history", "events", "memory"):
         app.router.add_get("/api/" + name, get)
-    for name in ("control", "save", "test", "recognize", "chat", "delete"):
+    for name in ("control", "save", "test", "recognize", "chat", "delete", "memory"):
         app.router.add_post("/api/" + name, post)
     return app

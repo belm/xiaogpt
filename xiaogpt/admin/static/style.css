@@ -153,6 +153,34 @@ time {font-variant-numeric:tabular-nums;font-size:12px;white-space:nowrap}
 .hint {display:flex;align-items:center;background:var(--soft);margin:3px 20px 20px;border-radius:9px;color:var(--muted);gap:8px;font-size:12px;padding:10px}
 .hint .ico {color:var(--brand)}
 
+/* Shared memory */
+.sharing {display:grid;gap:15px}
+.sharing p,.contexts p {font-size:13px;color:var(--muted);line-height:1.8}
+.person {display:flex;align-items:center;gap:9px;border:1px solid var(--line);border-radius:13px;padding:6px 14px 6px 7px;font-weight:550;overflow-wrap:anywhere;max-width:100%}
+.person .logo,.member .logo {width:32px;height:32px;border-radius:9px;flex-shrink:0}
+.person svg,.member .logo svg {width:21px;height:21px}
+.member {padding:14px 0;margin-bottom:10px;border-bottom:1px solid var(--line);cursor:pointer}
+.member input {width:18px;height:18px;accent-color:var(--brand)}
+.member .grow small {white-space:normal;overflow-wrap:anywhere}
+.notes .hint {line-height:1.8;margin-bottom:13px}
+.note {margin:0 21px;padding:17px 0;display:flex;gap:3px;align-items:flex-start;border-top:1px solid var(--line)}
+.note p {line-height:1.7;white-space:pre-wrap;overflow-wrap:anywhere}
+.note small,.channel>small {margin-top:7px;font-size:12px}
+.note .tool[data-act="delete-note"]:hover {color:var(--danger)}
+.contexts p {margin:0 22px 12px}
+.channel {padding:15px 0 19px;margin:0 22px;border-top:1px solid var(--line)}
+.channel .row>.ico {color:var(--brand)}
+.last-turn {display:flex;align-items:center;gap:8px;text-align:left;width:100%;padding:11px 13px;background:var(--soft);border-radius:10px;margin-top:9px}
+.last-turn:hover {background:var(--tint)}
+.last-turn small {font-size:12px;margin-bottom:4px}
+.last-turn .grow {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-switch {align-self:center}
+@media (max-width:650px) {
+  .notes .hint,.note,.channel,.contexts p {margin-inline:16px}
+  .note .tool {width:30px}
+  .sharing p,.contexts p {font-size:12px}
+}
+
 /* Configuration, history and event log */
 input:not([type="checkbox"]),select,textarea,.search {min-width:0;max-width:100%;font-size:14px;color:var(--ink);font-weight:400;padding:9px 12px;line-height:1.5;border:1px solid var(--line);border-radius:9px;background:var(--surface);transition:border-color .2s}
 input::placeholder,textarea::placeholder {color:var(--ghost)}

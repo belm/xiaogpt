@@ -5,6 +5,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .memory import SharedMemory
+
 
 class Store:
     def __init__(self, path: Path):
@@ -25,6 +27,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER);
         """)
         self.days = 30
+        self.memory = SharedMemory(self.db)
 
     @property
     def paused(self):
@@ -63,7 +66,7 @@ class Store:
     def record(self, source, config, question, answer, elapsed, ok):
         if self.days == 0:
             return
-        self.db.execute(
+        return self.db.execute(
             "INSERT INTO conversations (created,source,assistant,model,question,answer,elapsed,ok) VALUES (?,?,?,?,?,?,?,?)",
             (
                 time.time(),
@@ -75,7 +78,7 @@ class Store:
                 elapsed,
                 int(ok),
             ),
-        )
+        ).lastrowid
 
     def history(self, *, search="", source="", assistant="", before=0, limit=25):
         where, params = [], []
@@ -102,6 +105,7 @@ class Store:
 
     def delete(self, message_id):
         self.db.execute("DELETE FROM conversations WHERE id=?", (message_id,))
+        self.memory.forget_record(message_id)
 
     def summary(self):
         midnight = (

@@ -18,6 +18,11 @@ from xiaogpt.admin.settings import Settings
 from xiaogpt.admin.store import Store
 from xiaogpt.xiaogpt import MiGPT
 
+if __package__:
+    from .test_bot import completion
+else:
+    from test_bot import completion
+
 
 class Keyring:
     def __init__(self):
@@ -394,3 +399,225 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
         self.store.days = 0
         self.store.record("voice", cfg, "do not save", "answer", 200, True)
         self.assertEqual(self.store.summary()["total"], 26)
+
+    async def share(self, members=("main", "SECOND_KEY"), rounds=5, code=200):
+        return await self.post(
+            "memory",
+            {
+                "action": "configure",
+                "revision": self.store.memory.revision,
+                "settings_revision": self.cfg.revision,
+                "members": list(members),
+                "rounds": rounds,
+            },
+            code,
+        )
+
+    async def memory(self, action, code=200, **fields):
+        return await self.post(
+            "memory",
+            {
+                "action": action,
+                "revision": self.store.memory.revision,
+                **fields,
+            },
+            code,
+        )
+
+    async def test_shared_long_term_notes_are_explicit_local_and_persistent(self):
+        r = await self.client.get("/api/memory")
+        self.assertEqual(r.status, 403)
+        self.assertFalse(self.rt.snapshot()["sharing"]["members"])
+        await self.share()
+        bot = await self.connect()
+        primary = bot._chatbot_for("小弟 小弟")
+        secondary = bot._chatbot_for("小欧 小欧")
+        with patch.object(httpx2.AsyncHTTPTransport, "handle_async_request") as remote:
+            self.assertTrue(primary.is_local_command("请记住，我喜欢蓝色。"))
+            self.assertFalse(secondary.is_local_command("记住了什么？"))
+            self.assertFalse(primary.is_local_command("不要记住我说的话"))
+            reply = [part async for part in primary.ask_stream("请记住，我喜欢蓝色。")]
+            self.assertIn("共享记忆", reply[0])
+            self.assertIn("已经记住", await secondary.ask("帮我记住我喜欢蓝色"))
+            self.assertIn("敏感", await primary.ask("记住我的验证码是1234"))
+            self.assertIn(
+                "共享记忆", await self.rt.chat("SECOND_KEY", "记住，早餐喝茶", False)
+            )
+            remote.assert_not_awaited()
+        self.assertEqual(self.store.summary()["total"], 0)
+        self.assertNotIn("我喜欢蓝色", str(self.rt.snapshot()))
+        self.assertNotIn("我喜欢蓝色", str(self.store.events()))
+        other = Store(self.path.parent / "history.db")
+        try:
+            self.assertEqual(
+                [r["text"] for r in other.memory.notes()], ["早餐喝茶", "我喜欢蓝色"]
+            )
+            self.assertTrue(other.memory.active(self.cfg.for_profile("SECOND_KEY")))
+            self.assertEqual(other.memory.recent("voice"), [])
+        finally:
+            other.db.close()
+
+    async def test_shared_history_switches_provider_and_preserves_channel_boundaries(
+        self,
+    ):
+        await self.share()
+        listener = await self.connect()
+        main = listener._chatbot_for("小弟 小弟")
+        other = listener._chatbot_for("小欧 小欧")
+        requests = []
+
+        async def respond(transport, request):
+            body = json.loads(request.content)
+            requests.append((request.url.host, body["messages"]))
+            return completion(body)
+
+        with patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", respond):
+            await main.ask("记住我喜欢爬山")
+            _ = [part async for part in main.ask_stream("推荐线路")]
+            await other.ask("第二条呢")
+            await self.rt.chat("SECOND_KEY", "后台私聊", True)
+            await self.rt.chat("main", "接上句", False)
+            await main.ask("刚才谁回答的")
+            await self.rt.chat("main", "全新话题", True)
+            await self.post("test", self.cfg.public()["profiles"][0])
+        self.assertEqual([r[0] for r in requests[:2]], ["one.example", "two.example"])
+        for _, messages in requests[:-1]:
+            self.assertIn("我喜欢爬山", messages[-1]["content"])
+            self.assertNotIn("我喜欢爬山", messages[0]["content"])
+        self.assertNotIn("我喜欢爬山", str(requests[-1]))
+        self.assertIn("推荐线路", str(requests[1]))
+        self.assertIn("[小弟] 你好。今天不错！", str(requests[1]))
+        self.assertNotIn("推荐线路", str(requests[2]))
+        self.assertIn("后台私聊", str(requests[3]))
+        self.assertNotIn("后台私聊", str(requests[4]))
+        self.assertIn("[小欧] ok", str(requests[4]))
+        self.assertNotIn("接上句", str(requests[5]))
+        self.assertNotIn("我喜欢爬山", str(self.store.history()))
+        self.assertNotIn("用户资料", str(self.store.history()))
+
+    async def test_scope_validation_and_revocation_when_endpoint_changes(self):
+        await self.share(["unavailable"], code=400)
+        await self.share(rounds=True, code=400)
+        await self.share(rounds=99, code=400)
+        await self.share()
+        await self.memory("save", text="周末骑车")
+        profiles = self.cfg.public()["profiles"]
+        result = await self.post(
+            "save",
+            {
+                **profiles[1],
+                "action": "profile",
+                "revision": self.cfg.revision,
+                "base": "https://changed.example/v1",
+                "key": "test",
+            },
+        )
+        self.assertEqual(result["sharing"]["members"], ["main"])
+        self.assertTrue(self.store.memory.active(self.cfg.config()))
+        self.assertFalse(self.store.memory.active(self.cfg.for_profile("SECOND_KEY")))
+        with patch.object(
+            httpx2.AsyncHTTPTransport,
+            "handle_async_request",
+            return_value=httpx2.Response(
+                200,
+                json={"choices": [{"message": {"role": "assistant", "content": "好"}}]},
+            ),
+        ) as mock:
+            await self.rt.chat("SECOND_KEY", "你好", False)
+            self.assertNotIn("周末骑车", mock.await_args.args[-1].content.decode())
+
+    async def test_note_edit_delete_and_invalid_input(self):
+        await self.share()
+        for text in ("", [], "x" * 201, "我的密码是示例"):
+            await self.memory("save", 400, text=text)
+        data = await self.memory("save", text="原始内容")
+        key = data["items"][0]["id"]
+        self.assertNotIn("原始内容", self.path.read_text())
+        await self.memory("save", text="新内容", id=key)
+        await self.memory("delete", 400, id=key, revision=data["revision"])
+        await self.memory("delete", 400, id=True)
+        await self.memory("clear", 400, source=[])
+        r = await self.client.get("/api/memory", headers=self.headers)
+        self.assertEqual((await r.json())["items"][0]["text"], "新内容")
+        self.store.memory.append("voice", self.cfg.config(), "问", "新内容", None)
+        result = await self.memory("delete", id=key)
+        self.assertFalse(result["items"])
+        self.assertFalse(result["recent"]["voice"])
+        self.assertNotIn(
+            "新内容",
+            str(self.store.memory.messages(self.cfg.config(), "voice", "你好")),
+        )
+
+    async def test_context_bounds_reset_and_no_recording(self):
+        await self.share(rounds=3)
+        await self.memory("save", text="长期保留")
+        self.store.days = 0
+
+        async def respond(transport, request):
+            return completion(json.loads(request.content))
+
+        with patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", respond):
+            for index in range(5):
+                await self.rt.chat("main", str(index), False)
+            rows = self.store.memory.public()["recent"]["web"]
+            self.assertEqual([r["question"] for r in rows], ["2", "3", "4"])
+            self.assertEqual(self.store.summary()["total"], 0)
+            await self.rt.chat("SECOND_KEY", "清空上下文", False)
+            self.assertEqual(self.store.memory.recent("web"), [])
+            await self.rt.chat("main", "过期测试", False)
+            self.store.memory.recent("web")[-1]["at"] -= 1801
+            self.assertEqual(self.store.memory.recent("web"), [])
+            await self.share(rounds=0)
+            await self.rt.chat("main", "不保留", False)
+            self.assertFalse(self.store.memory.recent("web"))
+            self.assertEqual(self.store.memory.notes()[0]["text"], "长期保留")
+
+    async def test_clearing_context_during_reply_cannot_repopulate_it(self):
+        await self.share()
+
+        async def respond(transport, request):
+            await self.memory("clear", source="web")
+            return completion(json.loads(request.content))
+
+        with patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", respond):
+            await self.rt.chat("main", "正在回答", False)
+        self.assertFalse(self.store.memory.recent("web"))
+
+    async def test_voice_handoff_after_explicit_note_in_stream_mode(self):
+        self.cfg.raw["keyword"] = ["小弟"]
+        routes = self.cfg.raw["keyword_models"]
+        routes["小欧"] = routes.pop("小欧 小欧")
+        self.cfg.raw["stream"] = True
+        await self.share()
+        speaker = await self.connect()
+        speaker.stop_if_xiaoai_is_playing = AsyncMock()
+        speaker.do_tts = AsyncMock()
+        replies = asyncio.Queue()
+        sent = []
+
+        async def respond(transport, request):
+            payload = json.loads(request.content)
+            sent.append(payload["messages"])
+            return completion(payload)
+
+        async def consume(stream):
+            await replies.put("".join([part async for part in stream]))
+
+        async def say(text):
+            await speaker.last_record.put({"query": "小爱同学，" + text})
+            return await asyncio.wait_for(replies.get(), 3)
+
+        speaker.speak = consume
+        with patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", respond):
+            self.assertIn("记住了", await say("小弟，请你记住我养了一只猫"))
+            speaker.do_tts.assert_not_awaited()
+            await say("小欧，起个名字")
+            await say("小弟，再起一个")
+            self.assertIn("已清空", await say("小欧，清空上下文"))
+        self.assertEqual(len(sent), 2)
+        self.assertIn("我养了一只猫", sent[0][-1]["content"])
+        self.assertIn("起个名字", str(sent[1]))
+        self.assertIn("[小欧]", str(sent[1]))
+        self.assertFalse(self.store.memory.recent("voice"))
+        self.assertEqual(len(self.store.memory.notes()), 1)
+        self.assertEqual(self.store.summary()["voice"], 2)

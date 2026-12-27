@@ -81,6 +81,7 @@ class Config:
     keyword_models: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The local service can supply keys directly without exporting them to its environment.
     keyword_keys: dict[str, str] | None = field(default=None, init=False, repr=False)
+    profile_id: str = field(default="main", init=False)
     assistant_name: str = ""
     change_prompt_keyword: Iterable[str] = CHANGE_PROMPT_KEY_WORD
     prompt: str = PROMPT
@@ -131,7 +132,7 @@ class Config:
         )
         if not key:
             raise ValueError(f"Missing API key in {env} for {keyword}")
-        return replace(
+        profile = replace(
             self,
             model=settings["model"],
             api_base=settings["api_base"],
@@ -145,6 +146,8 @@ class Config:
             keyword_models={},
             gpt_options={},
         )
+        profile.profile_id = env
+        return profile
 
     @property
     def tts_command(self) -> str:

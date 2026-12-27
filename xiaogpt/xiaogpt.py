@@ -538,7 +538,8 @@ class MiGPT:
         self, query: str, chatbot: Chatbot, record: dict, volume: int | None
     ):
         name = chatbot.config.assistant_name or chatbot.name
-        if volume != 0:
+        local = getattr(chatbot, "is_local_command", None)
+        if volume != 0 and not (local and local(query)):
             await self.do_tts(f"正在问{name}，请耐心等待")
         try:
             print(

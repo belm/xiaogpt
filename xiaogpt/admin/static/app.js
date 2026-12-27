@@ -3,7 +3,7 @@ import {wave} from "./wave.js";
 const $=s=>document.querySelector(s);
 const view=$("#view"), dialog=$("#dialog");
 const esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-const pages={home:["grid","运行概览"],history:["chat","对话记录"],models:["bot","语音助手"],events:["pulse","运行日志"],settings:["settings","服务设置"]};
+const pages={home:["grid","运行概览"],history:["chat","对话记录"],memory:["memory","共享记忆"],models:["bot","语音助手"],events:["pulse","运行日志"],settings:["settings","服务设置"]};
 const phase={running:"监听中",paused:"已暂停",unstable:"连接不稳",retrying:"正在重试",connecting:"连接中",offline:"服务离线"};
 const sources={web:"后台",voice:"语音"};
 const act=(name,label,ic,cls="",data="")=>`<button type="button" class="btn ${cls}" data-act="${name}" ${data}>${ic?i(ic,16):""}${label}</button>`;
@@ -46,7 +46,7 @@ async function api(path,body){
 function shell(){
   const nav=key=>`<a href="#${key}" class="nav-link ${page()===key?"selected":""}" ${page()===key?'aria-current="page"':""}>${i(pages[key][0],19)}${pages[key][1]}</a>`;
   $("#sidebar").innerHTML=`<a class="brand" href="#home"><img src="/mark.svg" alt="">XiaoGPT</a>
-    <nav><div class="caption">工作空间</div>${nav("home")}${nav("history")}${nav("models")}
+    <nav><div class="caption">工作空间</div>${nav("home")}${nav("history")}${nav("memory")}${nav("models")}
     <div class="caption">系统管理</div>${nav("events")}${nav("settings")}</nav>
     <div class="side-end"><button data-act="help" class="nav-link">${i("help",19)}使用帮助</button>
     <div class="host"><span class="hosticon">${i("laptop",20)}</span><div><b>本地服务</b><small>${esc(location.host)}</small></div></div></div>`;
@@ -134,6 +134,78 @@ async function events(){
   const data=await api("events");
   patch("#events",data.map(r=>`<div class="event"><time>${date(r.created,true)}</time><span class="severity ${r.level}">${r.level==="error"?"异常":"正常"}</span>${esc(r.message)}</div>`).join(""));
 }
+let memoryData, memoryRequest=0;
+const memoryPage=()=>title(act("add-note","添加记忆","plus","primary"))+`<div id="memory-page" aria-live="polite"></div>`;
+async function loadMemory(){
+  const ticket=++memoryRequest;
+  const data=await api("memory");
+  if(ticket!==memoryRequest||!$("#memory-page"))return;
+  memoryData=data;
+  const {members,rounds,items,recent,limits}=data;
+  const people=state.settings.profiles.filter(p=>members.includes(p.id));
+  const example=people[0]?.keyword.replaceAll(" ","")||"小弟";
+  const count=items.reduce((n,item)=>n+Array.from(item.text).length,0);
+  const authors={voice:"语音添加",web:"对话添加",manual:"手动添加"};
+  const notes=items.map(r=>`<article class="note">
+    <div class="grow"><p>${esc(r.text)}</p><small>${authors[r.source]} · ${date(r.updated,true)}</small></div>
+    ${tool("edit-note","编辑记忆","edit",`data-id="${r.id}"`)}${tool("delete-note","删除记忆","trash",`data-id="${r.id}"`)}
+  </article>`).join("");
+  const channel=source=>{
+    const rows=recent[source];
+    return `<section class="channel"><div class="row">
+      ${i(source==="voice"?"mic":"keyboard",17)}<b>${source==="voice"?"音箱语音":"后台文字"}</b>
+      <small>${rounds?rows.length+" / "+rounds+" 轮":"已关闭"}</small><div class="spacer"></div>
+      ${rows.length?tool("clear-context","清空"+sources[source]+"上下文","trash",`data-id="${source}"`):""}</div>
+      ${rows.length?`<button class="last-turn" data-act="preview-context" data-id="${source}">
+        <span class="grow"><small>上次由${esc(rows.at(-1).assistant)}回答</small>${esc(rows.at(-1).question)}</span>${i("right",16)}</button>`:`<small>${rounds?"暂无可接续的对话":"仅使用长期记忆"}</small>`}
+    </section>`;
+  };
+  patch("#memory-page",`<section class="panel inset sharing">
+    <div class="row wrap"><h2>共享助手</h2><div class="spacer"></div>${act("sharing","共享设置","settings")}</div>
+    <div class="row wrap">${people.map(p=>`<span class="person">${logo(p.model)}${esc(p.name)}</span>`).join("")||"<small>尚未开启，请先选择共享记忆的助手。</small>"}</div>
+    <p>每次提问时，当前助手的模型接口会收到全部长期记忆${rounds?"和同一入口的最近 "+rounds+" 轮对话":""}。请勿保存敏感信息。</p>
+  </section><div class="overview-grid">
+    <section class="panel notes"><div class="panel-title wrap"><h2>长期记忆 <small class="count">${items.length} / ${limits.count}</small></h2>
+    <small>${count} / ${limits.total} 字</small></div>
+    <div class="hint">${i("bulb",17)}<span>${people.length?`试着说「小爱同学，${esc(example)}，记住我喜欢清淡的菜。」`:"可先添加记忆，选中助手后生效。"}长期保存在本机，直到你删除。</span></div>
+    ${notes||`<div class="empty"><div class="empty-icon">${i("memory",25)}</div><b>还没有长期记忆</b><span>可以先记下称呼、习惯或偏好</span>${act("add-note","添加第一条","plus","subtle")}</div>`}
+    </section><section class="panel contexts"><div class="panel-title"><h2>最近上下文</h2></div>
+      <p>两位助手可在同一入口接着聊。语音和文字分开，闲置 30 分钟后清空。</p>
+      ${channel("voice")}${channel("web")}
+    </section></div>`);
+}
+function editNote(item,fromRecord=false){
+  const revision=fromRecord?state.sharing.revision:memoryData.revision;
+  pop(item?.id?"编辑记忆":"添加记忆",`<form id="note" autocomplete="off">
+    <input type="hidden" name="revision" value="${esc(revision)}">
+    ${item?.id?`<input type="hidden" name="id" value="${item.id}">`:""}
+    <div class="form-body"><label class="field">记忆内容<textarea name="text" maxlength="200" rows="4" required placeholder="例如，我喜欢简短的回答，先说结论。">${esc(item?.text)}</textarea></label>
+    <small>每条最多 200 字。保存后，参与共享的助手会将这条内容发给各自的模型接口。${item?.id?"修改内容将清空近期上下文。":""}</small></div>
+    <div class="dialog-actions"><div class="spacer"></div>${saveButton("保存记忆")}</div></form>`);
+  $("#note textarea").focus();
+}
+function sharingOptions(){
+  const m=memoryData;
+  pop("共享设置",`<form id="sharing">
+    <input type="hidden" name="revision" value="${esc(m.revision)}">
+    <input type="hidden" name="settings_revision" value="${esc(state.settings.revision)}">
+    <div class="form-body"><h3>选择可以读取和添加记忆的助手</h3>
+    ${state.settings.profiles.map(p=>`<label class="member row">${logo(p.model)}<span class="grow"><b>${esc(p.name)}</b><small>${esc(p.base)}</small></span>
+    <input type="checkbox" name="members" value="${esc(p.id)}" ${m.members.includes(p.id)?"checked":""}></label>`).join("")}
+    <label class="field">每个入口共享的最近对话<select name="rounds">${options({0:"仅共享长期记忆",3:"最近 3 轮",5:"最近 5 轮",10:"最近 10 轮"},m.rounds)}</select></label>
+    <small>只会向当前提问的模型发送长期记忆和对应的上下文。取消全部勾选可停止共享。保存后清空最近上下文，保留长期记忆和历史记录。</small></div>
+    <div class="dialog-actions"><div class="spacer"></div>${saveButton("保存共享设置")}</div></form>`);
+}
+function previewContext(source){
+  const rows=memoryData.recent[source];
+  pop(sources[source]+"上下文",`<div class="form-body transcript">${rows.map(r=>`<div class="bubble self">${esc(r.question)}</div><b>${esc(r.assistant)}</b><div class="bubble">${esc(r.answer)}</div>`).join("")}</div>`);
+}
+async function changeMemory(data,notice){
+  await api("memory",data);
+  if(dialog.open)dialog.close();
+  await refresh();
+  toast(notice);
+}
 function models(){
   return title(act("add","添加助手","plus","primary"))+`<form class="panel inset" id="recognize" autocomplete="off">
     <div class="row wrap"><h2>触发词测试</h2><small>按已保存的设置在本机识别，不调用模型，也不记录对话。</small></div>
@@ -205,10 +277,11 @@ function render(force=false){
   if(changed||force||(lastConfig!==cfg&&key!=="settings")){
     if(changed){scrollTo(0,0);if(dialog.open)dialog.close();}
     shell();active=key;lastConfig=cfg;
-    view.innerHTML=({home:overview,history:historyView,models,events:()=>title()+`<section id="events" class="panel"></section>`,settings})[key]();
+    view.innerHTML=({home:overview,history:historyView,memory:memoryPage,models,events:()=>title()+`<section id="events" class="panel"></section>`,settings})[key]();
     wave();
     if(key==="history") history().catch(fail);
     if(key==="events") events().catch(fail);
+    if(key==="memory") loadMemory().catch(fail);
   }
   renderStatus();
 }
@@ -224,6 +297,7 @@ async function refresh(manual=false){
     const changed=state?.recent[0]?.id!==data.recent[0]?.id;
     accept(data);
     if(page()==="events")await events();
+    if(page()==="memory"&&!dialog.open)await loadMemory();
     if(page()==="history"&&(manual||changed&&!historyDepth))await history();
     if(manual)toast("已更新");
   }catch(e){
@@ -269,7 +343,8 @@ function record(id){
     <div class="bubble self">${esc(msg.question)}</div>
     <div class="row">${logo(msg.model)}<div class="grow"><b>${esc(msg.assistant)}</b><small>${esc(msg.model)}</small></div></div>
     <div class="bubble ${msg.ok?"":"danger"}" id="answer">${esc(msg.answer)}</div>
-    </div><div class="dialog-actions">${act("delete","删除记录","trash","danger",`data-id="${msg.id}"`)}<div class="spacer"></div>${act("copy","复制回答","copy")}</div>`);
+    </div><div class="dialog-actions wrap">${act("delete","删除记录","trash","danger",`data-id="${msg.id}"`)}<div class="spacer"></div>
+    ${act("note-record","提取记忆","memory","",`data-id="${msg.id}"`)}${act("copy","复制回答","copy")}</div>`);
 }
 async function copyAnswer(){
   const answer=$("#answer");
@@ -297,7 +372,17 @@ function newChatModal(id){
 function resetChat(){
   chatSession++;
   const p=model($("#select-model").value);
+  $("#messages").dataset.pid=p.id;
   $("#messages").innerHTML=`<div class="greeting">${logo(p.model)}<b>和${esc(p.name)}对话</b><small>直接输入问题，无需触发词</small></div>`;
+  $("#chat small").textContent=state.sharing.members.includes(p.id)?"使用共享记忆 · 仅文字回答":"仅在后台回答，音箱不播报";
+  $("#chat textarea").focus();
+}
+function switchChat(){
+  const box=$("#messages"), id=$("#select-model").value, s=state.sharing;
+  if(box.querySelector(".greeting")||!s.rounds||!s.members.includes(box.dataset.pid)||!s.members.includes(id))return resetChat();
+  box.dataset.pid=id;
+  box.insertAdjacentHTML("beforeend",`<small class="chat-switch">已切换到${esc(model(id).name)}，可接着聊</small>`);
+  box.scrollTop=box.scrollHeight;
   $("#chat textarea").focus();
 }
 async function chat(form){
@@ -330,7 +415,8 @@ function help(){
     <h3>小爱听错了字怎么办</h3><p>在「语音助手」页测试小爱识别出的文字。自动模式对连续说两遍、每遍至少两个汉字的触发词启用同音匹配。触发词可以连读，也可以停顿。其他读音可另加别名。</p>
     <h3>如何调整回答音量</h3><p>在「服务设置」里将「AI 回答音量」改为「自定义」，调节后保存。所有助手共用该设置，播完会恢复原音量。设为 0% 时仍会生成回答，但不会播报 AI 提示和回答。</p>
     <h3>如何管理服务</h3><p>Mac 登录后，XiaoGPT 会在后台启动。关闭网页不会停止监听。暂停状态会保留，要再次接收语音请点「恢复监听」。小米登录失效时，在项目目录运行「重新登录小米.command」。</p>
-    <h3>记录与隐私</h3><p>只有匹配助手的语音和后台文字会话会保存在本机。模型请求发送至配置的接口，普通小爱指令不保存。每个助手分别保留最近五轮临时上下文，删除记录不清除当前模型上下文。</p></div>`);
+    <h3>如何让助手记住偏好</h3><p>在「共享记忆」里选择助手，提问时说「记住我喜欢清淡的菜」。也可以从对话详情提取记忆，编辑后保存。切换已共享的助手可接着聊，说「清空上下文」可换话题。语音和后台文字的最近对话分开。</p>
+    <h3>记录与隐私</h3><p>被选中的助手会将长期记忆和同一入口内的最近几轮发给自己的模型接口。普通对话不会自动写入长期记忆。长期记忆独立保存在本机，删除对话记录不删除已保存的记忆。</p></div>`);
 }
 function busy(el,yes){
   if(!el)return;
@@ -369,6 +455,26 @@ async function action(btn){
     case "add":edit();break;
     case "new":newChatModal(id);break;
     case "record":record(Number(id));break;
+    case "add-note":
+      if(!memoryData)await loadMemory();
+      if(memoryData)editNote();
+      break;
+    case "edit-note":editNote(memoryData.items.find(r=>r.id===Number(id)));break;
+    case "note-record":{
+      const row=state.recent.find(r=>r.id===Number(id))||cached.find(r=>r.id===Number(id));
+      if(row)editNote({text:row.question},true);
+      break;
+    }
+    case "delete-note":
+      if(confirm("删除这条长期记忆并清空最近上下文？对话记录会保留。"))
+        await changeMemory({action:"delete",id:Number(id),revision:memoryData.revision},"已删除记忆");
+      break;
+    case "sharing":sharingOptions();break;
+    case "preview-context":previewContext(id);break;
+    case "clear-context":
+      if(confirm("清空"+sources[id]+"上下文？长期记忆和对话记录会保留。"))
+        await changeMemory({action:"clear",source:id,revision:memoryData.revision},"已清空上下文");
+      break;
     case "copy":await copyAnswer();break;
     case "test":{
       const data=id?model(id):Object.fromEntries(new FormData($("#profile")));
@@ -409,6 +515,15 @@ document.addEventListener("submit",async e=>{
     if(kind==="chat")return await chat(f);
     if(kind==="recognize")return await recognize(f);
     const data=Object.fromEntries(new FormData(f));
+    if(kind==="note"){
+      if(data.id)data.id=Number(data.id);
+      return await changeMemory({...data,action:"save"},"已保存到长期记忆");
+    }
+    if(kind==="sharing"){
+      data.members=new FormData(f).getAll("members");
+      data.rounds=Number(data.rounds);
+      return await changeMemory({...data,action:"configure"},"共享设置已保存");
+    }
     if(kind==="settings"){
       f.querySelectorAll("input[type=checkbox]").forEach(el=>data[el.name]=el.checked);
       data.ai_volume=$("#volume-mode").value==="follow"?null:f.elements.ai_volume.valueAsNumber;
@@ -434,7 +549,7 @@ document.addEventListener("input",e=>{
 document.addEventListener("change",e=>{
   if(e.target.id==="volume-mode")updateVolume();
   if(e.target.matches("#source,#who")) history().catch(fail);
-  if(e.target.id==="select-model")resetChat();
+  if(e.target.id==="select-model")switchChat();
 });
 dialog.addEventListener("close",()=>{
   if(dialog.open)return;
