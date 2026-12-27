@@ -22,15 +22,25 @@ Play ChatGPT and other LLM with Xiaomi AI Speaker
 
 后台默认仅监听 `127.0.0.1:17321`，没有单独的网页登录密码，请在受信任的 Mac 上使用。生效的配置和记录分别位于 `~/Library/Application Support/XiaoGPT/` 下的 `xiao_config.yaml` 和 `console.sqlite3`。首次安装从项目目录复制配置，以后更新代码会保留后台配置和记录。
 
-本机安装脚本使用 `/opt/homebrew/bin/python3` 和 `~/.local/bin/uv` 的离线依赖缓存。安装前准备好项目配置及小米登录会话，并停止原有的前台监听脚本。更新项目代码后在项目根目录重新执行 `install` 即可。
+本机安装脚本使用 `/opt/homebrew/bin/python3` 和 `~/.local/bin/uv` 的离线依赖缓存。安装前准备好项目配置及小米登录会话，并停止原有的前台监听脚本。首次安装或更新依赖时可先联网运行第一条命令，已有缓存时直接执行 `install`。
 
 ```bash
+~/.local/bin/uv run --no-project --isolated --python /opt/homebrew/bin/python3 --with-requirements requirements.txt --with keyring==25.7.0 python -c "import pypinyin"
 python3 scripts/macos_service.py install    # 安装或更新并启动
 python3 scripts/macos_service.py status     # 查看启动项是否已加载
 python3 scripts/macos_service.py stop       # 暂停整个服务，直到再次启动或登录
 python3 scripts/macos_service.py start      # 启动服务
 python3 scripts/macos_service.py uninstall  # 移除启动项，保留配置、记录和密钥
 ```
+
+### 触发词听错了字怎么办
+
+先说“小爱同学”唤醒音箱，再说“小欧小欧，为什么会下雨？”。XiaoGPT 在本机检查小米返回的文字开头。默认情况下，像“小欧小欧”“小弟小弟”这样连续重复两次、每次至少两个汉字的触发词按拼音匹配，忽略声调、空格和常见停顿。其他触发词（如“请”“帮我”）默认按文字匹配。
+
+- “小鸥，小欧”“晓欧小哦”“小 O 小 O”都能选中小欧。“小迪小弟”“小 D 小 D”都能选中小弟。
+- 只说一次、把两个名字混在一起、在句子中间提到名字或没有接着提问，都不会触发上述两位助手。开启持续对话后，后续提问仍遵循持续对话设置。
+- 在 **语音助手 → 触发词测试** 输入小爱识别出的文字，可以查看选中的助手和去掉触发词后的问题。测试只使用已保存的配置，不调用模型、不播报、不写入对话记录。
+- 在 **编辑助手** 中可以切换自动、同音或精确匹配。遇到读音也不同的固定错词，比如“小奥小奥”，可把完整写法加入别名，多个别名用逗号分隔。别名按文字匹配，保存时会检查是否与其他助手冲突。
 
 ### 使用 Tailscale 访问
 
@@ -168,6 +178,8 @@ gpt_options:
 | gpt_options           | 模型调用参数字典，如 `temperature`、`top_p`、`max_tokens`               | `{}`                                             |
 | prompt                | 自定义 prompt，作为 system 消息发送                                     | `以下请用 300 字以内回答，请只回答文字不要带链接` |
 | keyword               | 自定义请求词列表                                                        | `["帮我", "请"]`                                 |
+| keyword_match         | `auto` 自动、`pinyin` 同音、`exact` 精确，可在各个 `keyword_models` 条目内单独设置 | `auto` |
+| keyword_aliases       | 完整触发词别名列表，按文字匹配。顶层别名指向第一个主触发词，各助手可分别设置 | `[]` |
 | change_prompt_keyword | 更改提示词触发列表                                                      | `["更改提示词"]`                                 |
 | start_conversation    | 开始持续对话关键词                                                      | `开始持续对话`                                   |
 | end_conversation      | 结束持续对话关键词                                                      | `结束持续对话`                                   |

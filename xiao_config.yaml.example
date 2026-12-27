@@ -34,6 +34,10 @@ prompt: "请用300字以内回答"
 # 触发词列表
 keyword:
     - "请"
+# auto 对“小弟 小弟”等连续重复两遍的中文名字启用同音匹配，其他词按文字匹配。
+# 可选 pinyin（同音，忽略声调）或 exact（精确）。别名填写完整说法，按文字匹配。
+keyword_match: auto
+keyword_aliases: []
 # 可选：为其他触发词指定单独的模型和会话。api_key_env 填对应的环境变量名。
 # 例如把上方 keyword 改成 ["小弟 小弟"]，再用“小欧小欧”调用另一个接口。
 # 词组间的空格允许语音识别省略停顿或插入逗号。
@@ -41,6 +45,8 @@ keyword:
 # keyword_models:
 #   "小欧 小欧":
 #     assistant_name: 小欧
+#     keyword_match: auto
+#     keyword_aliases: ["小奥小奥"]
 #     model: "openai:gpt-4o-mini"
 #     api_base: "https://api.openai.com/v1"
 #     api_format: chat

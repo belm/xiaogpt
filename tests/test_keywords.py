@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 import httpx2
 
 from xiaogpt.config import Config
+from xiaogpt.keywords import KeywordMatcher
 from xiaogpt.xiaogpt import MiGPT
 
 
@@ -94,6 +95,71 @@ class KeywordTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertFalse(self.bot.need_ask_gpt({"query": query}))
 
+    async def test_transcribed_names_preserve_original_question_and_route(self):
+        self.enable_second_model()
+        question = "3.14 和 3.141 哪个大？用 English 说，再说小鸥。"
+        for keyword, variants in (
+            (
+                "小欧 小欧",
+                ("小鸥小鸥", "晓欧、小殴", "小欧小哦", "小噢小O", "小 Ｏ，小 o"),
+            ),
+            ("小弟 小弟", ("小迪小地", "晓帝，小弟", "小 滴、小D", "小Ｄ小笛")),
+        ):
+            for prefix in variants:
+                with self.subTest(prefix=prefix):
+                    record = {"query": " 小爱同学！" + prefix + "，" + question}
+                    self.assertEqual(
+                        self.bot._route_question(record), (keyword, question)
+                    )
+
+    async def test_homophones_still_require_a_complete_prefix_and_question(self):
+        self.enable_second_model()
+        for query in (
+            "小爱同学，小鸥，今天天气怎么样",
+            "小D开灯",
+            "小迪小鸥，打开空调",
+            "小欧小弟，几点了",
+            "小鸥小鸥！",
+            "小爱同学 小迪、小D……",
+            "播放小鸥小鸥的歌",
+            "小度小度，开灯",
+            "小爱小爱，开灯",
+            "小奥小奥，开灯",
+            "小爱同学，帮我调音量",
+        ):
+            with self.subTest(query=query):
+                self.assertFalse(self.bot.need_ask_gpt({"query": query}))
+
+    async def test_matching_modes_and_aliases_are_per_assistant(self):
+        self.enable_second_model()
+        self.bot.config.keyword_match = "exact"
+        self.bot.config.keyword_aliases = ["小德 小德"]
+        self.bot.config.keyword_models["小欧 小欧"]["keyword_aliases"] = ["小奥小奥"]
+        for query, expected in (
+            ("小迪小迪问好", ("", "")),
+            ("小弟，小弟问好", ("小弟 小弟", "问好")),
+            ("小德小德问好", ("小弟 小弟", "问好")),
+            ("小鸥小欧问好", ("小欧 小欧", "问好")),
+            ("小奥，小奥，问好", ("小欧 小欧", "问好")),
+            ("小傲小傲问好", ("", "")),
+        ):
+            self.assertEqual(self.bot._route_question({"query": query}), expected)
+
+    def test_auto_is_conservative_and_pinyin_can_be_enabled_explicitly(self):
+        matcher = KeywordMatcher(["帮我", "请", "小欧"], {})
+        for query in ("邦我查天气", "晴天", "小鸥问好"):
+            self.assertIsNone(matcher.match(query))
+        matcher = KeywordMatcher(["小欧"], {}, "pinyin")
+        self.assertEqual(matcher.match("小鸥问好"), ("小欧", "问好", "pinyin"))
+
+    def test_longest_prefix_wins_and_ambiguous_yaml_does_not_guess(self):
+        matcher = KeywordMatcher(["小欧"], {"小欧小欧": {}})
+        self.assertEqual(matcher.match("小欧小鸥 问好"), ("小欧小欧", "问好", "pinyin"))
+        matcher = KeywordMatcher(["小欧小欧"], {"小鸥小鸥": {}})
+        self.assertTrue(matcher.conflict)
+        self.assertIsNone(matcher.match("晓欧晓鸥问好"))
+        self.assertEqual(matcher.match("小鸥小鸥问好"), ("小鸥小鸥", "问好", "exact"))
+
     async def test_missing_key_never_uses_primary_credentials(self):
         self.enable_second_model()
         with patch.dict(os.environ, {"SECOND_API_KEY": "", "OPENAI_API_KEY": "other"}):
@@ -135,8 +201,8 @@ class KeywordTests(unittest.IsolatedAsyncioTestCase):
                 {"query": "请播放音乐"},
                 {"query": "小弟小弟，苹果"},
                 {"query": "小欧，小欧，樱桃"},
-                {"query": "小爱同学，小弟 小弟，继续"},
-                {"query": "小欧小欧，还记得吗"},
+                {"query": "小爱同学，小迪 小弟，继续"},
+                {"query": "小鸥小O，还记得吗"},
                 Done(),
             ]
         )

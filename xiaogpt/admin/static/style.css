@@ -174,6 +174,12 @@ textarea {resize:vertical}
 .profile dd {overflow-wrap:anywhere}
 .profile-actions {margin-top:19px}
 .profile-actions button {flex:1}
+#recognize {margin-bottom:var(--gap);display:grid;gap:13px}
+#recognize .row {min-width:0}
+#recognize .btn {height:41px}
+#recognize output {display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 16px;color:var(--text);background:var(--soft);padding:12px 14px;border-radius:9px;overflow-wrap:anywhere}
+#recognize output:empty {display:none}
+#recognize output span {white-space:pre-wrap}
 #health {margin-bottom:var(--gap)}
 #health p {margin-top:7px}
 #health .btn {color:var(--text);background:var(--surface);border-color:var(--line)}
@@ -205,7 +211,7 @@ dialog::backdrop,.backdrop {background:#0b1d2f63;backdrop-filter:blur(4px)}
 .dialog-actions {border-top:1px solid var(--line);position:sticky;bottom:0;background:var(--surface);z-index:1}
 .form-body {padding-block:22px}
 .form-body small {font-size:12px;margin-top:6px}
-.form-body .form-grid+.field,.form-body small+.field,.form-body .field+.field:not(.form-grid .field),.form-body small+.form-grid {margin-top:16px}
+.form-body .form-grid+.field,.form-body small+.field,.form-body .field+.field:not(.form-grid .field),.form-body small+.form-grid,.form-body .form-grid+.form-grid {margin-top:16px}
 .guide h3:not(:first-child) {margin-top:20px}
 .guide p {margin:7px 0;color:var(--text);line-height:1.85}
 .example {padding:8px 14px;border-radius:9px;background:var(--soft)}

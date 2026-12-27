@@ -122,6 +122,10 @@ def create_app(runtime: Runtime):
                 result = await runtime.save(data)
             case "/api/test":
                 result = {"elapsed": await runtime.test(data)}
+            case "/api/recognize":
+                result = runtime.settings.recognize(
+                    field(data, "query", 500, "测试文本")
+                )
             case "/api/chat":
                 answer = await runtime.chat(
                     field(data, "id", 128, "助手"),
@@ -142,6 +146,6 @@ def create_app(runtime: Runtime):
         app.router.add_get("/" + name, static)
     for name in ("status", "history", "events"):
         app.router.add_get("/api/" + name, get)
-    for name in ("control", "save", "test", "chat", "delete"):
+    for name in ("control", "save", "test", "recognize", "chat", "delete"):
         app.router.add_post("/api/" + name, post)
     return app

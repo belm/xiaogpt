@@ -127,6 +127,69 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
         r = await self.client.get("/xiao_config.yaml")
         self.assertEqual(r.status, 404)
 
+    async def test_trigger_preview_uses_saved_rules_without_cloud_or_history(self):
+        profiles = self.cfg.public()["profiles"]
+        self.assertTrue(all(p["uses_pinyin"] for p in profiles))
+        self.cfg.keys.clear()
+        for prefix, name, method in (
+            ("小弟小弟", "小弟", "exact"),
+            ("小迪、小D", "小弟", "pinyin"),
+            ("小爱同学，小鸥小欧", "小欧", "pinyin"),
+        ):
+            response = await self.post("recognize", {"query": prefix + "，<测试>？"})
+            self.assertEqual(
+                response,
+                {
+                    "matched": True,
+                    "name": name,
+                    "method": method,
+                    "question": "<测试>？",
+                },
+            )
+        for text in ("小爱同学，开灯", "小欧几点了", "小鸥小鸥！"):
+            self.assertFalse((await self.post("recognize", {"query": text}))["matched"])
+        for text in ("", "啊" * 501, []):
+            await self.post("recognize", {"query": text}, 400)
+        self.assertTrue(self.store.paused)
+        self.assertEqual(self.store.summary()["total"], 0)
+
+    async def test_edit_trigger_rules_and_reject_cross_assistant_collisions(self):
+        p = self.cfg.public()["profiles"][1]
+        p.update(action="profile", revision=self.cfg.revision)
+        original = self.path.read_bytes()
+        for change in (
+            {"keyword": "小迪 小帝"},
+            {"keyword_aliases": ["小D小D"]},
+            {"keyword_aliases": ["小 弟小弟"]},
+            {"keyword_aliases": ["bad/alias"]},
+            {"keyword_aliases": ["词"] * 11},
+            {"keyword_aliases": [42]},
+            {"keyword_aliases": None},
+            {"keyword_match": "unknown"},
+        ):
+            await self.post("save", {**p, **change}, 400)
+        self.assertEqual(self.path.read_bytes(), original)
+        p.update(keyword_match="exact", keyword_aliases="小奥小奥， 小澳 小澳")
+        saved = await self.post("save", p)
+        other = saved["settings"]["profiles"][1]
+        self.assertFalse(other["uses_pinyin"])
+        self.assertEqual(other["keyword_aliases"], ["小奥小奥", "小澳 小澳"])
+        cfg = Settings(self.path, self.ring)
+        self.assertFalse(cfg.recognize("小鸥小欧你好")["matched"])
+        self.assertEqual(cfg.recognize("小奥，小奥，问好")["method"], "alias")
+        self.assertEqual(cfg.for_profile(other["id"]).keyword_match, "exact")
+        bot = await self.connect()
+        self.assertEqual(
+            bot._route_question({"query": "小澳小澳问好"}), ("小欧 小欧", "问好")
+        )
+        self.assertFalse(bot.need_ask_gpt({"query": "小鸥小欧问好"}))
+        self.assertTrue(bot.need_ask_gpt({"query": "小迪小帝问好"}))
+        main = saved["settings"]["profiles"][0]
+        main.update(
+            action="profile", revision=self.cfg.revision, keyword_aliases=["小奥小奥"]
+        )
+        await self.post("save", main, 400)
+
     async def test_key_is_not_forwarded_or_written_to_yaml(self):
         p = self.cfg.public()["profiles"][1]
         p.update(action="profile", revision=self.cfg.revision)
@@ -248,7 +311,7 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
         bot.speak = consume
         with patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", respond):
             await bot.last_record.put({"query": "帮我打开空调"})
-            await bot.last_record.put({"query": "小爱同学，小欧小欧，声波"})
+            await bot.last_record.put({"query": "小爱同学，小鸥小O，声波"})
             await asyncio.wait_for(done.wait(), 3)
             await self.post("chat", {"id": "SECOND_KEY", "question": "键盘提问"})
             await self.post("test", self.cfg.public()["profiles"][0])

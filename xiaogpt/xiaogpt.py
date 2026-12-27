@@ -28,6 +28,7 @@ from xiaogpt.config import (
     WAKEUP_KEYWORD,
     Config,
 )
+from xiaogpt.keywords import KeywordMatcher
 from xiaogpt.tts import TTS, MiTTS, TetosFileTTS
 from xiaogpt.tts.live import TetosLiveTTS
 from xiaogpt.utils import detect_language, parse_cookie_string
@@ -259,25 +260,18 @@ class MiGPT:
         return data
 
     @functools.cached_property
-    def _keyword_patterns(self) -> dict[str, re.Pattern[str]]:
-        # A space in a configured phrase marks a pause that ASR may omit or punctuate.
-        pause = r"[\s,，、。.!！?？:：…]*"
-        wakeup = rf"(?:{re.escape(WAKEUP_KEYWORD)}{pause})?"
-        patterns = {}
-        keywords = [*self.config.keyword_models, *self.config.keyword]
-        for word in sorted(
-            keywords, key=lambda w: len("".join(w.split())), reverse=True
-        ):
-            phrase = pause.join(re.escape(part) for part in word.split())
-            if phrase:
-                patterns[word] = re.compile(wakeup + phrase + pause, re.IGNORECASE)
-        return patterns
+    def _matcher(self) -> KeywordMatcher:
+        return KeywordMatcher(
+            self.config.keyword,
+            self.config.keyword_models,
+            self.config.keyword_match,
+            self.config.keyword_aliases,
+        )
 
     def _route_question(self, record: dict | None) -> tuple[str, str]:
         query = ((record or {}).get("query") or "").strip()
-        for keyword, pattern in self._keyword_patterns.items():
-            if match := pattern.match(query):
-                return keyword, query[match.end() :]
+        if match := self._matcher.match(query):
+            return match.keyword, match.question
         if (
             self.config.start_conversation
             and self.in_conversation
@@ -467,7 +461,7 @@ class MiGPT:
 
     async def _listen(self):
         print(
-            f"Running xiaogpt now, 用 [green]{'/'.join(self._keyword_patterns)}[/] 开头来提问"
+            f"Running xiaogpt now, 用 [green]{'/'.join(self._matcher.keywords)}[/] 开头来提问"
         )
         if self.config.start_conversation:
             print(f"或用 [green]{self.config.start_conversation}[/] 开始持续对话")

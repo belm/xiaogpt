@@ -71,8 +71,10 @@ class Config:
     proxy: str | None = None
     mi_did: str = os.getenv("MI_DID", "")
     keyword: Iterable[str] = KEY_WORD
+    keyword_match: Literal["auto", "exact", "pinyin"] = "auto"
+    keyword_aliases: list[str] = field(default_factory=list)
     # Additional triggers select independent models on the same speaker.
-    keyword_models: dict[str, dict[str, str]] = field(default_factory=dict)
+    keyword_models: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The local service can supply keys directly without exporting them to its environment.
     keyword_keys: dict[str, str] | None = field(default=None, init=False, repr=False)
     assistant_name: str = ""
@@ -131,6 +133,8 @@ class Config:
             assistant_name=settings.get("assistant_name", ""),
             prompt=settings.get("prompt", self.prompt),
             keyword=[keyword],
+            keyword_match=settings.get("keyword_match", "auto"),
+            keyword_aliases=settings.get("keyword_aliases", []),
             keyword_models={},
             gpt_options={},
         )

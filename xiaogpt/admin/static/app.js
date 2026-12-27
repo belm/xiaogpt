@@ -135,13 +135,31 @@ async function events(){
   patch("#events",data.map(r=>`<div class="event"><time>${date(r.created,true)}</time><span class="severity ${r.level}">${r.level==="error"?"异常":"正常"}</span>${esc(r.message)}</div>`).join(""));
 }
 function models(){
-  return title(act("add","添加助手","plus","primary"))+`<div class="profile-grid">${state.settings.profiles.map(p=>`<article class="panel profile">
+  return title(act("add","添加助手","plus","primary"))+`<form class="panel inset" id="recognize" autocomplete="off">
+    <div class="row wrap"><h2>触发词测试</h2><small>按已保存的设置在本机识别，不调用模型，也不记录对话。</small></div>
+    <div class="row"><input class="grow" name="query" required maxlength="500" aria-label="小爱识别出的文字" placeholder="输入小爱识别出的文字，例如「小鸥小欧，为什么会下雨？」">
+      <button class="btn subtle" type="submit">${i("sound",17)}试识别</button></div>
+    <output aria-live="polite"></output></form>
+    <div class="profile-grid">${state.settings.profiles.map(p=>`<article class="panel profile">
     <div class="row">${logo(p.model)}<div class="grow"><h2>${esc(p.name)}</h2><small>${esc(p.model)}</small></div>
     ${tool("edit","编辑助手","edit",`data-id="${esc(p.id)}"`)}</div>
     <dl><dt>触发词</dt><dd><span class="tag">${i("sound",14)}${esc(p.keyword)}</span></dd>
+    <dt>匹配方式</dt><dd>${p.uses_pinyin?"同音匹配 · 忽略声调":"精确匹配"}${p.keyword_aliases.length?" · "+p.keyword_aliases.length+" 个别名":""}</dd>
     <dt>接口地址</dt><dd>${esc(p.base)}</dd><dt>接口格式</dt><dd>${p.format==="chat"?"Chat Completions":"Responses"}</dd>
     <dt>API 密钥</dt><dd class="row ${p.has_key?"good":"danger"}">${i("lock",14)}${p.has_key?"已保存到钥匙串":"需要设置"}</dd></dl>
     <div class="profile-actions">${act("test","测试连接","pulse","",`data-id="${esc(p.id)}"`)}${act("new","发起对话","chat","subtle",`data-id="${esc(p.id)}"`)}</div></article>`).join("")}</div>`;
+}
+async function recognize(form){
+  const query=form.elements.query.value, out=form.querySelector("output");
+  out.replaceChildren();
+  const r=await api("recognize",{query});
+  if(form.elements.query.value!==query)return;
+  const method={exact:"精确匹配",pinyin:"同音匹配",alias:"别名匹配"};
+  if(r.matched){
+    out.innerHTML=`<b class="good">${esc(r.name)} · ${method[r.method]}</b><span>${esc(r.question)}</span>`;
+  }else{
+    out.textContent=r.name?`已识别「${r.name}」，请在触发词后加上问题。`:"没有匹配到助手。请检查开头的触发词，或在编辑助手时添加别名。";
+  }
 }
 const input=(name,label,value,attrs="")=>`<label class="field">${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
 const toggle=(name,label,desc)=>`<label class="setting"><span><b>${label}</b><small>${desc}</small></span><input type="checkbox" role="switch" name="${name}" ${state.settings[name]?"checked":""}></label>`;
@@ -207,7 +225,9 @@ function edit(p){
     <input type="hidden" name="id" value="${esc(p.id)}"><input type="hidden" name="revision" value="${state.settings.revision}">
     <div class="form-body">
     <div class="form-grid">${input("name","助手名称",p.name,'required maxlength="24" placeholder="例如 小欧"')}${input("keyword","触发词",p.keyword,'required maxlength="40" placeholder="例如 小欧 小欧"')}</div>
-    <small>触发词中的空格表示可选停顿，连读或带逗号都能识别。</small>
+    <div class="form-grid"><label class="field">匹配方式<select name="keyword_match">${options({auto:"自动（重叠词按同音匹配）",pinyin:"同音匹配（忽略声调）",exact:"精确匹配"},p.keyword_match||"auto")}</select></label>
+    ${input("keyword_aliases","触发词别名（可选）",(p.keyword_aliases||[]).join("，"),'maxlength="409" placeholder="多个完整别名用逗号分隔"')}</div>
+    <small>自动模式下，即使小爱把「小欧小欧」听成「小鸥小欧」，也能触发。其他读音可添加完整别名，如「小奥小奥」。别名按文字匹配。</small>
     <div class="form-grid">${input("model","模型 ID",p.model,'required maxlength="160" placeholder="填写服务商提供的模型 ID"')}
     <label class="field">接口格式<select name="format">${options({chat:"Chat Completions",responses:"Responses"},p.format)}</select></label></div>
     ${input("base","API 地址",p.base,'type="url" required maxlength="512" placeholder="https://example.com/v1"')}
@@ -285,6 +305,7 @@ function help(){
   pop("使用帮助",`<div class="form-body guide">
     <h3>如何唤醒助手</h3><p>先用「小爱同学」唤醒音箱，再说助手的触发词和问题。每轮提问都需要触发词。</p>
     ${p.map(m=>`<p class="example">小爱同学，${esc(m.keyword.replaceAll(" ",""))}，请介绍一下自己。</p>`).join("")}
+    <h3>小爱听错了字怎么办</h3><p>在「语音助手」页测试小爱识别出的文字。自动模式对连续说两遍、每遍至少两个汉字的触发词启用同音匹配。触发词可以连读，也可以停顿。其他读音可另加别名。</p>
     <h3>如何管理服务</h3><p>Mac 登录后，XiaoGPT 会在后台启动。关闭网页不会停止监听。暂停状态会保留，要再次接收语音请点「恢复监听」。小米登录失效时，在项目目录运行「重新登录小米.command」。</p>
     <h3>记录与隐私</h3><p>只有匹配助手的语音和后台文字会话会保存在本机。模型请求发送至配置的接口，普通小爱指令不保存。每个助手分别保留最近五轮临时上下文，删除记录不清除当前模型上下文。</p></div>`);
 }
@@ -361,6 +382,7 @@ document.addEventListener("submit",async e=>{
   busy(btn,true);
   try{
     if(kind==="chat")return await chat(f);
+    if(kind==="recognize")return await recognize(f);
     const data=Object.fromEntries(new FormData(f));
     if(kind==="settings"){
       f.querySelectorAll("input[type=checkbox]").forEach(el=>data[el.name]=el.checked);
@@ -377,6 +399,7 @@ document.addEventListener("keydown",e=>{
   }
 });
 document.addEventListener("input",e=>{
+  if(e.target.matches("#recognize input"))$("#recognize output").replaceChildren();
   if(e.target.id==="search"){
     clearTimeout(filterTimer);filterTimer=setTimeout(()=>history().catch(fail),230);
   }

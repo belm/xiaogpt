@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import yaml
 
 from xiaogpt.config import Config
+from xiaogpt.keywords import KeywordMatcher, alias_list, uses_pinyin
 from .tailnet import bypass_model_proxy
 
 SERVICE = "xiaomi-sound.llm"
@@ -35,11 +36,30 @@ def field(data, name, maximum, label, *, required=True):
     return value.strip()
 
 
-def validate_profile(data):
+def validate_profile(data, original):
     name = field(data, "name", 24, "助手名称")
     keyword = field(data, "keyword", 40, "触发词")
     if not re.fullmatch(r"[\w \-]+", keyword) or not keyword.replace(" ", ""):
         raise Invalid("触发词只能使用文字、数字、空格和短横线")
+    mode = data.get("keyword_match", original.get("keyword_match", "auto"))
+    if mode not in ("auto", "exact", "pinyin"):
+        raise Invalid("请选择触发词匹配方式")
+    aliases = alias_list(
+        data.get("keyword_aliases", original.get("keyword_aliases", []))
+    )
+    if (
+        not isinstance(aliases, list)
+        or len(aliases) > 10
+        or any(
+            not isinstance(s, str)
+            or not s.strip()
+            or not re.fullmatch(r"[\w \-]{1,40}", s)
+            for s in aliases
+        )
+    ):
+        raise Invalid(
+            "最多填写 10 个别名，每个限 40 个字，可用文字、数字、空格和短横线"
+        )
     model = field(data, "model", 160, "模型 ID").removeprefix("openai:")
     if not re.fullmatch(r"[\w./:+-]+", model):
         raise Invalid("模型 ID 格式不正确")
@@ -65,6 +85,8 @@ def validate_profile(data):
     prompt = field(data, "prompt", 4000, "系统提示词", required=False)
     return keyword, {
         "assistant_name": name,
+        "keyword_match": mode,
+        "keyword_aliases": list(dict.fromkeys(s.strip() for s in aliases)),
         "api_base": base,
         "model": "openai:" + model,
         "api_format": fmt,
@@ -76,6 +98,15 @@ def profiles(raw):
     yield "main", raw["keyword"][0], raw
     for keyword, item in raw.get("keyword_models", {}).items():
         yield item["api_key_env"], keyword, item
+
+
+def matcher(raw):
+    return KeywordMatcher(
+        raw["keyword"],
+        raw.get("keyword_models", {}),
+        raw.get("keyword_match", "auto"),
+        raw.get("keyword_aliases", []),
+    )
 
 
 class Settings:
@@ -103,10 +134,14 @@ class Settings:
     def public(self):
         rows = []
         for pid, kw, item in profiles(self.raw):
+            mode = item.get("keyword_match", "auto")
             rows.append(
                 {
                     "id": pid,
                     "keyword": kw,
+                    "keyword_match": mode,
+                    "keyword_aliases": alias_list(item.get("keyword_aliases", [])),
+                    "uses_pinyin": uses_pinyin(kw, mode),
                     "name": item.get("assistant_name", kw),
                     "base": item["api_base"],
                     "model": item["model"].removeprefix("openai:"),
@@ -122,6 +157,18 @@ class Settings:
             "did": str(self.raw.get("mi_did", "")),
             "days": self.raw.get("history_days", 30),
             **{name: bool(self.raw.get(name)) for name in FLAGS},
+        }
+
+    def recognize(self, query):
+        match = matcher(self.raw).match(query)
+        if not match:
+            return {"matched": False}
+        item = self.raw.get("keyword_models", {}).get(match.keyword, self.raw)
+        return {
+            "matched": bool(match.question),
+            "name": item.get("assistant_name", match.keyword),
+            "method": match.method,
+            "question": match.question,
         }
 
     def config(self):
@@ -155,13 +202,13 @@ class Settings:
         existing = {key: (word, p) for key, word, p in profiles(raw)}
         if pid and pid not in existing:
             raise Invalid("助手已变更，请刷新页面")
-        word, item = validate_profile(data)
+        word, item = validate_profile(data, existing[pid][1] if pid else {})
         for key, (kw, other) in existing.items():
             if key == pid:
                 continue
             if other.get("assistant_name") == item["assistant_name"]:
                 raise Invalid("助手名称已被使用")
-            if kw.replace(" ", "").casefold() == word.replace(" ", "").casefold():
+            if kw == word:
                 raise Invalid("触发词与其他助手重复")
         key = field(data, "key", 2048, "API 密钥", required=False)
         if key and (
@@ -171,7 +218,7 @@ class Settings:
         if not key and not self.keys.get(item["api_base"]):
             raise Invalid("该接口未保存密钥，请填写新密钥")
         if pid == "main":
-            raw.update(item, keyword=[word])
+            raw.update(item, keyword=[word, *raw["keyword"][1:]])
         else:
             extras = raw.setdefault("keyword_models", {})
             if pid:
@@ -183,6 +230,8 @@ class Settings:
                     "XIAOGPT_" + secrets.token_hex(6).upper() + "_API_KEY"
                 )
             extras[word] = item
+        if matcher(raw).conflict:
+            raise Invalid("触发词或别名与其他助手重复或同音，请换一种说法")
         return raw, item, key
 
     def test_config(self, data):
