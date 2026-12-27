@@ -1,6 +1,7 @@
 """Install the per-user LaunchAgent without requiring root or an open Terminal."""
 
 import argparse
+import json
 import os
 import plistlib
 import shutil
@@ -37,7 +38,38 @@ def stop():
             time.sleep(0.1)
 
 
-def prepare():
+def tailscale_args(enable):
+    if enable is None and PLIST.exists():
+        args = plistlib.loads(PLIST.read_bytes())["ProgramArguments"]
+        if "--tailscale-user" in args:
+            return [
+                "--tailscale-user",
+                str(int(args[args.index("--tailscale-user") + 1])),
+            ]
+    if not enable:
+        return []
+    try:
+        output = subprocess.run(
+            ["tailscale", "status", "--json"],
+            capture_output=True,
+            timeout=5,
+            check=True,
+        )
+        status = json.loads(output.stdout)
+        node = status["Self"]
+        if (
+            status["BackendState"] == "Running"
+            and not node.get("Tags")
+            and int(node["UserID"]) > 0
+        ):
+            return ["--tailscale-user", str(int(node["UserID"]))]
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+        pass
+    raise SystemExit("请先启动 Tailscale，并用个人账号登录后重试。")
+
+
+def prepare(tailscale=None):
+    network = tailscale_args(tailscale)
     APP.mkdir(mode=0o700, parents=True, exist_ok=True)
     APP.chmod(0o700)
     if not PYTHON.exists():
@@ -93,6 +125,7 @@ def prepare():
             "xiaogpt.admin",
             "--port",
             str(PORT),
+            *network,
         ],
         "WorkingDirectory": str(APP),
         "EnvironmentVariables": {
@@ -130,9 +163,15 @@ def main():
     parser.add_argument(
         "action", choices=["install", "prepare", "start", "stop", "status", "uninstall"]
     )
-    action = parser.parse_args().action
+    parser.add_argument("--tailscale", action=argparse.BooleanOptionalAction)
+    args = parser.parse_args()
+    action = args.action
+    if args.tailscale is not None and action not in ("install", "prepare"):
+        parser.error(
+            "请使用 install --tailscale 或 install --no-tailscale 切换监听地址"
+        )
     if action in ("install", "prepare"):
-        prepare()
+        prepare(args.tailscale)
     if action in ("install", "stop", "uninstall"):
         stop()
     if action == "uninstall":

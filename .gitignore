@@ -138,6 +138,10 @@ config/
 *.sh
 nohup.out
 xiao_config.yaml
+xiao_config.yaml.*
+!xiao_config.yaml.example
+.mi.token*
+local.xiaogpt.console.plist
 console.sqlite3*
 service-error.log
 .DS_Store

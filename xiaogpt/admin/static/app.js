@@ -229,6 +229,19 @@ function record(id){
     <div class="bubble ${msg.ok?"":"danger"}" id="answer">${esc(msg.answer)}</div>
     </div><div class="dialog-actions">${act("delete","删除记录","trash","danger",`data-id="${msg.id}"`)}<div class="spacer"></div>${act("copy","复制回答","copy")}</div>`);
 }
+async function copyAnswer(){
+  const answer=$("#answer");
+  if(navigator.clipboard?.writeText){
+    await navigator.clipboard.writeText(answer.textContent);
+  }else{
+    // Browsers may withhold the Clipboard API on a Tailscale HTTP address.
+    const selection=window.getSelection();
+    selection.selectAllChildren(answer);
+    if(!document.execCommand?.("copy"))return toast("回答已选中，请手动复制");
+    selection.removeAllRanges();
+  }
+  toast("已复制回答");
+}
 function newChatModal(id){
   const roster=state.settings.profiles;
   const pid=id||roster[0].id;
@@ -310,7 +323,7 @@ async function action(btn){
     case "add":edit();break;
     case "new":newChatModal(id);break;
     case "record":record(Number(id));break;
-    case "copy":await navigator.clipboard.writeText($("#answer").textContent);toast("已复制回答");break;
+    case "copy":await copyAnswer();break;
     case "test":{
       const data=id?model(id):Object.fromEntries(new FormData($("#profile")));
       const res=await api("test",data);

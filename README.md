@@ -20,7 +20,7 @@ Play ChatGPT and other LLM with Xiaomi AI Speaker
 - **服务设置** 可以调整音箱参数和记录保留时间。缩短期限会清理超期记录，选择“不再记录”会保留现有记录并暂停自动清理。
 - **运行日志** 可查看连接、重试和配置变更。小米登录过期时，双击 `重新登录小米.command` 并在终端完成验证。
 
-后台仅监听 `127.0.0.1:17321`，没有单独的网页登录密码，请在受信任的 Mac 上使用。生效的配置和记录分别位于 `~/Library/Application Support/XiaoGPT/` 下的 `xiao_config.yaml` 和 `console.sqlite3`。首次安装从项目目录复制配置，以后更新代码会保留后台配置和记录。
+后台默认仅监听 `127.0.0.1:17321`，没有单独的网页登录密码，请在受信任的 Mac 上使用。生效的配置和记录分别位于 `~/Library/Application Support/XiaoGPT/` 下的 `xiao_config.yaml` 和 `console.sqlite3`。首次安装从项目目录复制配置，以后更新代码会保留后台配置和记录。
 
 本机安装脚本使用 `/opt/homebrew/bin/python3` 和 `~/.local/bin/uv` 的离线依赖缓存。安装前准备好项目配置及小米登录会话，并停止原有的前台监听脚本。更新项目代码后在项目根目录重新执行 `install` 即可。
 
@@ -31,6 +31,12 @@ python3 scripts/macos_service.py stop       # 暂停整个服务，直到再次�
 python3 scripts/macos_service.py start      # 启动服务
 python3 scripts/macos_service.py uninstall  # 移除启动项，保留配置、记录和密钥
 ```
+
+### 使用 Tailscale 访问
+
+在 Mac 上登录 Tailscale，确认终端可以运行 `tailscale ip -4`，再执行 `python3 scripts/macos_service.py install --tailscale`。用同一 Tailscale 账号下的个人设备打开 `http://<Mac 的 Tailscale IPv4>:17321/`。运行日志中也会显示当前地址。获得访问权限的设备可以查看对话和修改配置。
+
+服务只监听本机回环地址和该账号在这台 Mac 上的 Tailscale IPv4。它每 30 秒更新一次个人设备列表，排除带标签的节点和其他账号。断开连接或切换账号后，服务会在下次检查时关闭远程入口，保留本机入口。重新连上原账号后会自动恢复。普通 `install` 会沿用此设置，执行 `python3 scripts/macos_service.py install --no-tailscale` 可恢复为仅本机访问。
 
 ## 支持的 AI 类型
 

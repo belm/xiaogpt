@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 import yaml
 
 from xiaogpt.config import Config
+from .tailnet import bypass_model_proxy
 
 SERVICE = "xiaomi-sound.llm"
 FLAGS = ("mute_xiaoai", "stream", "use_command")
@@ -92,6 +93,7 @@ class Settings:
         keys = {}
         for _, _, item in profiles(self.raw):
             base = item["api_base"]
+            bypass_model_proxy(base)
             try:
                 keys[base] = self.ring.get_password(SERVICE, base) or ""
             except Exception:

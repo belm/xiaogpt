@@ -22,6 +22,7 @@ from getpass import getpass
 from pathlib import Path
 from keyring.backends.macOS import Keyring
 import yaml
+from xiaogpt.admin.tailnet import bypass_model_proxy
 
 with open("xiao_config.yaml") as f:
     config = yaml.safe_load(f)
@@ -29,6 +30,7 @@ ring = Keyring()
 key_envs = set()
 
 def load_key(profile, env):
+    bypass_model_proxy(profile["api_base"])
     if env in key_envs:
         sys.exit("请为每个模型指定独立的密钥环境变量，重复项为 " + env)
     secret = ring.get_password("xiaomi-sound.llm", profile["api_base"])

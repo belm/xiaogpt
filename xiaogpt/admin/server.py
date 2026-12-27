@@ -1,4 +1,4 @@
-"""Loopback-only HTTP surface for the XiaoGPT console."""
+"""Local HTTP console with an optional account-restricted Tailscale listener."""
 
 import asyncio
 import json
@@ -9,6 +9,7 @@ from aiohttp import web
 
 from .runtime import Runtime
 from .settings import Invalid, field
+from .tailnet import TAILNET_KEY
 
 STATIC = Path(__file__).with_name("static")
 logger = logging.getLogger(__name__)
@@ -16,9 +17,16 @@ logger = logging.getLogger(__name__)
 
 @web.middleware
 async def guard(request, handler):
-    port = request.transport.get_extra_info("sockname")[1]
+    host, port = request.transport.get_extra_info("sockname")[:2]
     # Reject DNS rebinding and cross-origin writes, including simple HTML forms.
-    if request.host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+    if host == "127.0.0.1":
+        if request.host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            raise web.HTTPForbidden()
+    elif (
+        request.host != f"{host}:{port}"
+        or not (network := request.app.get(TAILNET_KEY))
+        or not network.permits(host, request.remote)
+    ):
         raise web.HTTPForbidden()
     origin = request.headers.get("Origin")
     if origin and origin != f"http://{request.host}":
