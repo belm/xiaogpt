@@ -1,0 +1,120 @@
+"""Local conversation history and a bounded, content-free event log."""
+
+import sqlite3
+import time
+from datetime import datetime
+from pathlib import Path
+
+
+class Store:
+    def __init__(self, path: Path):
+        self.db = sqlite3.connect(path, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            PRAGMA secure_delete = ON;
+            CREATE TABLE IF NOT EXISTS conversations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL NOT NULL,
+                source TEXT NOT NULL, assistant TEXT NOT NULL, model TEXT NOT NULL,
+                question TEXT NOT NULL, answer TEXT NOT NULL,
+                elapsed INTEGER NOT NULL, ok INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS by_time ON conversations(created);
+            CREATE TABLE IF NOT EXISTS events (
+                id INTEGER PRIMARY KEY, created REAL, level TEXT, message TEXT
+            );
+            CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER);
+        """)
+        self.days = 30
+
+    @property
+    def paused(self):
+        row = self.db.execute("SELECT value FROM state WHERE name='paused'").fetchone()
+        return bool(row and row[0])
+
+    @paused.setter
+    def paused(self, value):
+        self.db.execute(
+            "INSERT OR REPLACE INTO state VALUES ('paused',?)", (int(value),)
+        )
+
+    def expire(self):
+        # Disabling recording does not implicitly delete existing conversations.
+        if self.days > 0:
+            self.db.execute(
+                "DELETE FROM conversations WHERE created < ?",
+                (time.time() - 86400 * self.days,),
+            )
+
+    def event(self, message, level="info"):
+        self.db.execute(
+            "INSERT INTO events (created,level,message) VALUES (?,?,?)",
+            (time.time(), level, message),
+        )
+        self.db.execute(
+            "DELETE FROM events WHERE id <= (SELECT max(id) - 120 FROM events)"
+        )
+
+    def events(self):
+        return [
+            dict(row)
+            for row in self.db.execute("SELECT * FROM events ORDER BY id DESC LIMIT 80")
+        ]
+
+    def record(self, source, config, question, answer, elapsed, ok):
+        if self.days == 0:
+            return
+        self.db.execute(
+            "INSERT INTO conversations (created,source,assistant,model,question,answer,elapsed,ok) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                time.time(),
+                source,
+                config.assistant_name,
+                config.model.split(":", 1)[1],
+                question,
+                answer,
+                elapsed,
+                int(ok),
+            ),
+        )
+
+    def history(self, *, search="", source="", assistant="", before=0, limit=25):
+        where, params = [], []
+        if search:
+            where.append(
+                "(instr(lower(question),lower(?)) OR instr(lower(answer),lower(?)))"
+            )
+            params.extend([search, search])
+        if source:
+            where.append("source=?")
+            params.append(source)
+        if assistant:
+            where.append("assistant=?")
+            params.append(assistant)
+        if before:
+            where.append("id < ?")
+            params.append(before)
+        clause = " WHERE " + " AND ".join(where) if where else ""
+        rows = self.db.execute(
+            "SELECT * FROM conversations" + clause + " ORDER BY id DESC LIMIT ?",
+            params + [limit + 1],
+        ).fetchall()
+        return {"items": [dict(r) for r in rows[:limit]], "more": len(rows) > limit}
+
+    def delete(self, message_id):
+        self.db.execute("DELETE FROM conversations WHERE id=?", (message_id,))
+
+    def summary(self):
+        midnight = (
+            datetime.now()
+            .replace(hour=0, minute=0, second=0, microsecond=0)
+            .timestamp()
+        )
+        row = self.db.execute(
+            """
+            SELECT count(*) AS total, count(case when source='voice' then 1 end) AS voice,
+            sum(ok) AS success, round(avg(CASE WHEN ok THEN elapsed END)) AS latency
+            FROM conversations WHERE created>=?
+        """,
+            (midnight,),
+        ).fetchone()
+        return dict(row)

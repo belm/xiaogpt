@@ -1,0 +1,230 @@
+"""Own one speaker listener. A failed connection must not take down the console."""
+
+import asyncio
+import logging
+import time
+from contextlib import contextmanager
+from functools import partial
+from pathlib import Path
+
+from xiaogpt.bot import Chatbot
+from xiaogpt.xiaogpt import MiGPT
+from .settings import Invalid, Settings
+from .store import Store
+
+logger = logging.getLogger(__name__)
+
+
+class RecordedBot(Chatbot):
+    def __init__(self, config, *, store, source):
+        super().__init__(config)
+        self.store = store
+        self.source = source
+
+    @contextmanager
+    def measure(self, query):
+        start = time.monotonic()
+        answer = ""
+        ok = False
+        try:
+            yield
+            answer = self.history[-1].text if self.history else ""
+            if not answer:
+                raise Invalid("模型返回了空回答")
+            ok = True
+        except (asyncio.CancelledError, GeneratorExit):
+            answer = "已中断"
+            raise
+        finally:
+            elapsed = round((time.monotonic() - start) * 1000)
+            try:
+                self.store.record(
+                    self.source,
+                    self.config,
+                    query,
+                    answer or "模型请求失败",
+                    elapsed,
+                    ok,
+                )
+            except Exception as exc:
+                logger.error("Failed to save history (%s)", type(exc).__name__)
+
+    async def ask(self, query, **options):
+        with self.measure(query):
+            return await super().ask(query, **options)
+
+    async def ask_stream(self, query, **options):
+        with self.measure(query):
+            async for part in super().ask_stream(query, **options):
+                yield part
+
+
+class Runtime:
+    def __init__(self, settings: Settings, store: Store, *, speaker_cls=MiGPT):
+        self.settings = settings
+        self.store = store
+        self.store.days = settings.raw.get("history_days", 30)
+        self.store.expire()
+        self.speaker_cls = speaker_cls
+        self.started = time.time()
+        self.listener = None
+        self.speaker = None
+        self.phase = "paused"
+        self.error = ""
+        self.connected_at = 0
+        self.web_bots = {}
+        self.changing = asyncio.Lock()
+        self.chat_lock = asyncio.Lock()
+
+    def snapshot(self):
+        last = self.speaker.last_poll_at if self.speaker else 0
+        state = self.phase
+        if state == "connecting" and last:
+            state = (
+                "running"
+                if time.time() - last < 35 or not self.speaker.polling_event.is_set()
+                else "unstable"
+            )
+        return {
+            "state": state,
+            "error": self.error,
+            "last_poll": last,
+            "started": self.started,
+            "now": time.time(),
+            "connected": self.connected_at,
+            "paused": self.store.paused,
+            "stats": self.store.summary(),
+            "recent": self.store.history(limit=5)["items"],
+            "settings": self.settings.public(),
+        }
+
+    def start(self):
+        if not self.store.paused and self.listener is None:
+            self.phase = "connecting"
+            self.listener = asyncio.create_task(self._supervise())
+
+    async def _run_once(self):
+        # A heartbeat is a successful Xiaomi conversation poll, not merely a live PID.
+        factory = partial(RecordedBot, store=self.store, source="voice")
+        bot = self.speaker_cls(self.settings.config(), chatbot_factory=factory)
+        self.speaker = bot
+        run = asyncio.create_task(bot.run_forever())
+        started = time.time()
+        try:
+            while True:
+                done, _ = await asyncio.wait([run], timeout=2)
+                if done:
+                    run.result()
+                    raise ConnectionError
+                if bot.last_poll_at and not self.connected_at:
+                    self.connected_at = bot.last_poll_at
+                    self.store.event("已连接小米音箱，开始监听")
+                if time.time() - (bot.last_poll_at or started) > 90 and (
+                    not bot.last_poll_at or bot.polling_event.is_set()
+                ):
+                    raise TimeoutError
+        finally:
+            run.cancel()
+            await asyncio.gather(run, return_exceptions=True)
+            await bot.close()
+            self.speaker = None
+
+    async def _supervise(self):
+        delay = 3
+        while True:
+            self.phase = "connecting"
+            self.error = ""
+            self.connected_at = 0
+            try:
+                await self._run_once()
+            except Exception as exc:
+                if self.connected_at:
+                    delay = 3
+                self.phase = "retrying"
+                if isinstance(exc, Invalid):
+                    self.error = str(exc)
+                    self.settings.reload_keys()
+                elif not (Path.home() / ".mi.token").is_file():
+                    self.error = "未检测到小米登录凭据，请重新登录"
+                else:
+                    self.error = f"连接中断，{delay} 秒后重试（{type(exc).__name__}）"
+                self.store.event(self.error, "error")
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 60)
+
+    async def _stop(self):
+        if self.listener:
+            self.listener.cancel()
+            await asyncio.gather(self.listener, return_exceptions=True)
+            self.listener = None
+        self.speaker = None
+        self.connected_at = 0
+        self.error = ""
+        self.phase = "paused"
+
+    async def control(self, action):
+        if action not in ("resume", "pause", "restart"):
+            raise Invalid("未知的控制操作")
+        async with self.changing:
+            await self._stop()
+            self.store.paused = action == "pause"
+            if not self.store.paused:
+                self.settings.reload_keys()
+            self.store.event(
+                {
+                    "pause": "已暂停音箱监听",
+                    "resume": "已恢复音箱监听",
+                    "restart": "正在重新连接音箱",
+                }[action]
+            )
+            self.start()
+
+    async def _close_chats(self):
+        for bot in self.web_bots.values():
+            await bot.close()
+        self.web_bots.clear()
+
+    async def save(self, data):
+        async with self.changing, self.chat_lock:
+            if self.settings.save(data):
+                self.store.days = self.settings.raw.get("history_days", 30)
+                self.store.expire()
+                await self._stop()
+                await self._close_chats()
+                self.store.event(
+                    "已更新音箱设置"
+                    if data["action"] == "settings"
+                    else "已更新语音助手配置"
+                )
+                self.start()
+        return self.snapshot()
+
+    async def close(self):
+        await self._stop()
+        await self._close_chats()
+        self.store.db.close()
+
+    async def chat(self, pid, question, reset):
+        async with self.chat_lock:
+            if pid not in self.web_bots:
+                bot = RecordedBot(
+                    self.settings.for_profile(pid), store=self.store, source="web"
+                )
+                self.web_bots[pid] = bot
+            bot = self.web_bots[pid]
+            if reset:
+                bot.history.clear()
+            async with asyncio.timeout(75):
+                return await bot.ask(question, **bot.config.gpt_options)
+
+    async def test(self, data):
+        bot = Chatbot(self.settings.test_config(data))
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout(30):
+                answer = await bot.ask("连通性测试，请只回答「收到」。")
+            if not answer:
+                raise Invalid("模型没有返回文字")
+            return round((time.monotonic() - started) * 1000)
+        finally:
+            await bot.close()

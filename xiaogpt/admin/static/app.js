@@ -1,0 +1,385 @@
+import {icon as i,logo} from "./icons.js";
+import {wave} from "./wave.js";
+const $=s=>document.querySelector(s);
+const view=$("#view"), dialog=$("#dialog");
+const esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
+const pages={home:["grid","运行概览"],history:["chat","对话记录"],models:["bot","语音助手"],events:["pulse","运行日志"],settings:["settings","服务设置"]};
+const phase={running:"监听中",paused:"已暂停",unstable:"连接不稳",retrying:"正在重试",connecting:"连接中",offline:"服务离线"};
+const sources={web:"后台",voice:"语音"};
+const act=(name,label,ic,cls="",data="")=>`<button type="button" class="btn ${cls}" data-act="${name}" ${data}>${ic?i(ic,16):""}${label}</button>`;
+const tool=(name,label,ic,attr="")=>`<button type="button" class="tool" aria-label="${label}" title="${label}" data-act="${name}" ${attr}>${i(ic)}</button>`;
+const options=(values,sel)=>Object.entries(values).map(([key,label])=>`<option value="${esc(key)}" ${String(sel)===key?"selected":""}>${esc(label)}</option>`).join("");
+const pad=x=>String(x).padStart(2,"0");
+function date(t,full=false){
+  const d=new Date(t*1000);
+  const clock=`${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return full?`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${clock}:${pad(d.getSeconds())}`:
+    (d.toDateString()===new Date().toDateString()?clock:`${d.getMonth()+1}月${d.getDate()}日 ${clock}`);
+}
+const seconds=ms=>(ms/1000).toFixed(2);
+let state,offline=false,active="",lastConfig="",cached=[],more=false,historyRequest=0;
+let timer,syncAt,filterTimer,historyDepth=0,refreshSeq=0,chatSession=0;
+const page=()=>Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):"home";
+const model=id=>state.settings.profiles.find(p=>p.id===id);
+const dark=()=>document.documentElement.dataset.theme==="dark";
+document.documentElement.dataset.theme=localStorage.getItem("xiaogpt-theme")||"light";
+function toast(message,bad=false){
+  clearTimeout(timer);
+  const node=$("#toast");
+  if(dialog.open)dialog.append(node);
+  node.textContent=message;
+  node.className=bad?"show error":"show";
+  timer=setTimeout(()=>{node.className="";document.body.append(node);},3500);
+}
+async function api(path,body){
+  const opts={headers:{"X-XiaoGPT":"1"},cache:"no-store",signal:AbortSignal.timeout(body?85000:9000)};
+  if(body){
+    opts.method="POST";
+    opts.headers["Content-Type"]="application/json";
+    opts.body=JSON.stringify(body);
+  }
+  const r=await fetch("/api/"+path,opts);
+  const data=await r.json();
+  if(!r.ok)throw new Error(data.error||"操作未完成，请检查服务");
+  return data;
+}
+function shell(){
+  const nav=key=>`<a href="#${key}" class="nav-link ${page()===key?"selected":""}" ${page()===key?'aria-current="page"':""}>${i(pages[key][0],19)}${pages[key][1]}</a>`;
+  $("#sidebar").innerHTML=`<a class="brand" href="#home"><img src="/mark.svg" alt="">XiaoGPT</a>
+    <nav><div class="caption">工作空间</div>${nav("home")}${nav("history")}${nav("models")}
+    <div class="caption">系统管理</div>${nav("events")}${nav("settings")}</nav>
+    <div class="side-end"><button data-act="help" class="nav-link">${i("help",19)}使用帮助</button>
+    <div class="host"><span class="hosticon">${i("laptop",20)}</span><div><b>本地服务</b><small>${esc(location.host)}</small></div></div></div>`;
+  $("#bar").innerHTML=`${tool("nav","切换侧边栏","menu")}<span class="divider"></span><span class="crumb">控制台</span>${i("right",14)}<b>${pages[page()][1]}</b>
+    <div class="spacer"></div><span id="online"></span><span class="divider"></span>${tool("reload","刷新数据","refresh") }${tool("theme",dark()?"浅色模式":"深色模式",dark()?"sun":"moon")}`;
+  document.title=pages[page()][1]+" · XiaoGPT";
+  online();
+}
+function online(){
+  if($("#online"))$("#online").innerHTML=`<span class="dot ${offline?"bad":""}"></span>${offline?"后台离线":"实时更新"}`;
+}
+const newChat=()=>act("new","新对话","plus","primary");
+const title=(right="",text=pages[page()][1])=>`<div class="heading"><h1>${text}</h1><div class="actions">${right}</div></div>`;
+function tick(){
+  if(!state||!$("#uptime")||offline)return;
+  let n=Math.max(0,Math.floor(state.now-state.started+(Date.now()-syncAt)/1000));
+  $("#uptime").textContent=(n>=86400?Math.floor(n/86400)+" 天 ":"")+[Math.floor(n/3600)%24,Math.floor(n/60)%60,n%60].map(pad).join(":");
+}
+function overview(){
+  return title(newChat())+`<section class="summary panel"><div class="hero">
+    <canvas id="wave" aria-hidden="true"></canvas><div class="hero-body" id="speaker"></div></div><div id="stats"></div></section>
+    <div class="overview-grid">
+    <section class="panel"><div class="panel-title"><h2>最近对话</h2><a href="#history">查看全部 ${i("arrow",15)}</a></div><div id="recent"></div></section>
+    <section class="panel assistants"><div class="panel-title"><h2>语音助手 <small class="count">${state.settings.profiles.length}</small></h2><a href="#models">管理 ${i("arrow",15)}</a></div>
+      ${state.settings.profiles.map(p=>`<button class="assistant" data-act="edit" data-id="${esc(p.id)}">
+        ${logo(p.model)}<div class="assistant-info"><b>${esc(p.name)}</b><small title="${esc(p.model)}">${esc(p.model)}</small>
+        <span class="tag">${i("sound",14)}${esc(p.keyword.replaceAll(" ",""))}</span></div>${i("right",16)}</button>`).join("")}
+        <div class="hint">${i("bulb",17)}<span>先说「小爱同学」，再说触发词和问题。</span></div></section>
+    </div>`;
+}
+function patch(selector,html){
+  const node=$(selector);
+  if(node&&node._html!==html){node.innerHTML=html;node._html=html;}
+}
+function renderStatus(){
+  const status=offline?"offline":state.state;
+  const paused=state.paused;
+  const badge=`<span class="badge ${status}"><span class="dot"></span>${phase[status]}</span>`;
+  const actions=act("control",paused?"恢复监听":"暂停监听",paused?"play":"pause","light",`data-id="${paused?"resume":"pause"}"`)
+    +(!paused?act("control","重新连接","refresh","ghost",'data-id="restart"'):"");
+  const s=state.stats;
+  const metric=(ic,label,val,unit,color)=>`<div class="metric"><span class="tile ${color}">${i(ic,21)}</span><div><small>${label}</small><strong>${val}</strong><span class="unit">${unit}</span></div></div>`;
+  patch("#speaker",`<div class="speaker-title">${i("speaker",28)}<h2>小米智能音箱</h2>${badge}</div>
+    <div class="speaker-meta">型号 ${esc(state.settings.hardware)}<em></em>${i("clock",15)} 服务已运行 <span id="uptime"></span></div>
+    <div class="controls">${actions}</div>${state.error?`<div class="warn">${esc(state.error)}</div>`:""}`);
+  tick();
+  patch("#stats",metric("chat","今日对话",s.total,"次","mint")+metric("mic","语音提问",s.voice,"次","blue")
+    +metric("spark","平均响应",s.latency===null?"—":seconds(s.latency),"秒","violet")
+    +metric("success","回答成功率",s.total?Math.round(s.success/s.total*100):"—","%","orange"));
+  patch("#recent",state.recent.length?state.recent.map(row).join(""):empty("还没有对话","向音箱提问，或从后台开始新对话",true));
+  patch("#health",`<div class="row wrap"><h2>音箱监听</h2>${badge}<div class="spacer"></div>${actions}</div>
+    <p class="muted">${esc(state.error|| (state.last_poll?"上次成功获取小米会话 · "+date(state.last_poll,true):"暂无会话同步记录"))}</p>`);
+}
+function empty(label,sub,chat=false){
+  return `<div class="empty"><div class="empty-icon">${i("chat",30)}</div><b>${label}</b><span>${sub}</span>${chat?act("new","发起对话","plus","subtle"):""}</div>`;
+}
+function row(r){
+  return `<button class="record" data-act="record" data-id="${r.id}">
+    <span class="record-icon ${r.source}">${i(r.source==="voice"?"mic":"keyboard",18)}</span>
+    <span class="record-inner"><span class="row"><b>${esc(r.question)}</b><time>${date(r.created)}</time></span>
+    <span class="preview"><span class="by ${r.ok?"":"danger"}">${esc(r.assistant)}</span><span>${esc(r.answer)}</span></span></span></button>`;
+}
+function historyView(){
+  const names=Object.fromEntries(state.settings.profiles.map(p=>[p.name,p.name]));
+  return title(newChat())+`<section class="panel"><div class="filters">
+    <label class="search">${i("search",17)}<input type="search" id="search" maxlength="200" placeholder="搜索问题或回答" aria-label="搜索记录"></label>
+    <select aria-label="助手" id="who">${options({"":"全部助手",...names},"")}</select>
+    <select id="source" aria-label="来源">${options({"":"全部来源",voice:"音箱语音",web:"后台文字"},"")}</select></div>
+    <div id="records"></div><div id="pager"></div></section>`;
+}
+async function history(append=false){
+  if(!$("#search"))return;
+  const ticket=++historyRequest;
+  const params=new URLSearchParams({q:$("#search").value,assistant:$("#who").value,source:$("#source").value});
+  if(append&&cached.length)params.set("before",cached.at(-1).id);
+  const data=await api("history?"+params);
+  if(ticket!==historyRequest||!$("#records"))return;
+  cached=append?[...cached,...data.items]:data.items;
+  more=data.more;
+  historyDepth=append?historyDepth+1:0;
+  patch("#records",cached.length?cached.map(row).join(""):empty("暂无匹配的对话","试试其他关键词或筛选条件"));
+  patch("#pager",more?act("more","加载更多",null,"subtle"):"");
+}
+async function events(){
+  const data=await api("events");
+  patch("#events",data.map(r=>`<div class="event"><time>${date(r.created,true)}</time><span class="severity ${r.level}">${r.level==="error"?"异常":"正常"}</span>${esc(r.message)}</div>`).join(""));
+}
+function models(){
+  return title(act("add","添加助手","plus","primary"))+`<div class="profile-grid">${state.settings.profiles.map(p=>`<article class="panel profile">
+    <div class="row">${logo(p.model)}<div class="grow"><h2>${esc(p.name)}</h2><small>${esc(p.model)}</small></div>
+    ${tool("edit","编辑助手","edit",`data-id="${esc(p.id)}"`)}</div>
+    <dl><dt>触发词</dt><dd><span class="tag">${i("sound",14)}${esc(p.keyword)}</span></dd>
+    <dt>接口地址</dt><dd>${esc(p.base)}</dd><dt>接口格式</dt><dd>${p.format==="chat"?"Chat Completions":"Responses"}</dd>
+    <dt>API 密钥</dt><dd class="row ${p.has_key?"good":"danger"}">${i("lock",14)}${p.has_key?"已保存到钥匙串":"需要设置"}</dd></dl>
+    <div class="profile-actions">${act("test","测试连接","pulse","",`data-id="${esc(p.id)}"`)}${act("new","发起对话","chat","subtle",`data-id="${esc(p.id)}"`)}</div></article>`).join("")}</div>`;
+}
+const input=(name,label,value,attrs="")=>`<label class="field">${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
+const toggle=(name,label,desc)=>`<label class="setting"><span><b>${label}</b><small>${desc}</small></span><input type="checkbox" role="switch" name="${name}" ${state.settings[name]?"checked":""}></label>`;
+const saveButton=text=>`<button class="btn primary" type="submit">${i("check",17)}${text}</button>`;
+function settings(){
+  const s=state.settings;
+  return title()+`<div class="panel inset" id="health"></div><form class="panel inset" id="settings">
+    <input type="hidden" name="revision" value="${s.revision}"><h2>设备与播报</h2>
+    <div class="form-grid">${input("hardware","硬件型号",s.hardware,"required maxlength=32") }${input("did","设备 DID",s.did,"required inputmode=numeric maxlength=32")}</div>
+    ${toggle("mute_xiaoai","打断小爱原生回答","只在匹配助手触发词时暂停小爱的回答。")}
+    ${toggle("stream","流式回答","模型生成完整句子后逐句播报。")}
+    ${toggle("use_command","使用 MIoT 指令播报","关闭时使用小米原生语音接口，建议 OH2P 保持关闭。")}
+    <div class="setting retention"><label for="days"><b>对话记录保留时间</b><small>保存在本机。缩短期限会删除更早的记录，关闭记录保留已有内容。</small></label>
+    <select id="days" name="days">${options({0:"不再记录",7:"7 天",30:"30 天",90:"90 天",365:"365 天"},s.days)}</select></div>
+    <div class="form-end"><span class="muted">保存后会重新连接音箱并清空临时上下文</span>${saveButton("保存设置")}</div></form>`;
+}
+function render(force=false){
+  if(!state)return;
+  const key=page(), cfg=state.settings.revision;
+  const changed=active!==key;
+  if(changed||force||(lastConfig!==cfg&&key!=="settings")){
+    if(changed){scrollTo(0,0);if(dialog.open)dialog.close();}
+    shell();active=key;lastConfig=cfg;
+    view.innerHTML=({home:overview,history:historyView,models,events:()=>title()+`<section id="events" class="panel"></section>`,settings})[key]();
+    wave();
+    if(key==="history") history().catch(fail);
+    if(key==="events") events().catch(fail);
+  }
+  renderStatus();
+}
+function fail(err){toast(err.message||"请求未完成",true);}
+function accept(data,force=false){
+  state=data;syncAt=Date.now();offline=false;online();render(force);
+}
+async function refresh(manual=false){
+  const seq=++refreshSeq;
+  try{
+    const data=await api("status");
+    if(seq!==refreshSeq)return;
+    const changed=state?.recent[0]?.id!==data.recent[0]?.id;
+    accept(data);
+    if(page()==="events")await events();
+    if(page()==="history"&&(manual||changed&&!historyDepth))await history();
+    if(manual)toast("已更新");
+  }catch(e){
+    if(seq!==refreshSeq)return;
+    offline=true;online();
+    if(!state){shell();view.innerHTML=`<div class="empty">暂时无法连接本地服务${act("reload","重试","refresh")}</div>`;}
+    else renderStatus();
+    if(manual)fail(e);
+  }
+}
+function pop(name,content,cls=""){
+  if(dialog.contains($("#toast")))document.body.append($("#toast"));
+  dialog.className=cls;
+  dialog.innerHTML=`<div class="dialog-title"><h2>${esc(name)}</h2>${tool("close","关闭","close")}</div>${content}`;
+  if(!dialog.open)dialog.showModal();
+}
+function edit(p){
+  const existing=!!p;
+  p=p||{name:"",keyword:"",model:"",format:"chat",prompt:"你是小爱音箱上的语音助手。请用简短自然的中文回答，不要使用 Markdown 或网址。"};
+  pop(existing?"编辑助手":"添加助手",`<form id="profile" autocomplete="off">
+    <input type="hidden" name="id" value="${esc(p.id)}"><input type="hidden" name="revision" value="${state.settings.revision}">
+    <div class="form-body">
+    <div class="form-grid">${input("name","助手名称",p.name,'required maxlength="24" placeholder="例如 小欧"')}${input("keyword","触发词",p.keyword,'required maxlength="40" placeholder="例如 小欧 小欧"')}</div>
+    <small>触发词中的空格表示可选停顿，连读或带逗号都能识别。</small>
+    <div class="form-grid">${input("model","模型 ID",p.model,'required maxlength="160" placeholder="填写服务商提供的模型 ID"')}
+    <label class="field">接口格式<select name="format">${options({chat:"Chat Completions",responses:"Responses"},p.format)}</select></label></div>
+    ${input("base","API 地址",p.base,'type="url" required maxlength="512" placeholder="https://example.com/v1"')}
+    ${input("key","API 密钥","",`type="password" autocomplete="new-password" placeholder="${p.has_key?"已保存，留空保持不变":"输入对应接口的密钥"}" maxlength="2048"`)}
+    <small>密钥按接口地址存入 macOS 钥匙串。同一地址共用密钥。</small>
+    <label class="field">系统提示词<textarea name="prompt" rows="4" maxlength="4000">${esc(p.prompt)}</textarea></label>
+    <p class="form-note"></p></div>
+    <div class="dialog-actions">${p.id&&p.id!=="main"?tool("remove","删除助手","trash",`data-id="${esc(p.id)}"`):""}
+    <div class="spacer"></div>${act("test","测试连接","pulse") }${saveButton("保存更改")}</div>
+  </form>`);
+}
+function record(id){
+  const msg=state.recent.find(r=>r.id===id)||cached.find(r=>r.id===id);
+  if(!msg)return;
+  pop("对话详情",`<div class="form-body transcript">
+    <div class="row muted wrap">${i(msg.source==="voice"?"mic":"keyboard",16)}${sources[msg.source]} · ${date(msg.created,true)} · ${seconds(msg.elapsed)} 秒</div>
+    <div class="bubble self">${esc(msg.question)}</div>
+    <div class="row">${logo(msg.model)}<div class="grow"><b>${esc(msg.assistant)}</b><small>${esc(msg.model)}</small></div></div>
+    <div class="bubble ${msg.ok?"":"danger"}" id="answer">${esc(msg.answer)}</div>
+    </div><div class="dialog-actions">${act("delete","删除记录","trash","danger",`data-id="${msg.id}"`)}<div class="spacer"></div>${act("copy","复制回答","copy")}</div>`);
+}
+function newChatModal(id){
+  const roster=state.settings.profiles;
+  const pid=id||roster[0].id;
+  pop("新对话",`<div class="chat-head"><select id="select-model" aria-label="选择助手">
+    ${options(Object.fromEntries(roster.map(p=>[p.id,p.name+" · "+p.model])),pid)}</select></div>
+    <div id="messages" aria-live="polite"></div>
+    <form id="chat"><textarea name="question" rows="2" maxlength="3000" placeholder="输入问题，按 Enter 发送" aria-label="输入问题" required></textarea>
+    <div class="row"><small>仅在后台回答，音箱不播报</small><div class="spacer"></div><button class="btn primary" type="submit" aria-label="发送">${i("send",16)}发送</button></div></form>`,"chat-dialog");
+  resetChat();
+}
+function resetChat(){
+  chatSession++;
+  const p=model($("#select-model").value);
+  $("#messages").innerHTML=`<div class="greeting">${logo(p.model)}<b>和${esc(p.name)}对话</b><small>直接输入问题，无需触发词</small></div>`;
+  $("#chat textarea").focus();
+}
+async function chat(form){
+  const box=$("#messages"), pick=$("#select-model"), input=form.elements.question;
+  const session=chatSession, question=input.value.trim(), p=model(pick.value);
+  if(!question||form.dataset.busy)return;
+  const reset=!!box.querySelector(".greeting");
+  if(reset)box.replaceChildren();
+  box.insertAdjacentHTML("beforeend",`<div class="bubble self">${esc(question)}</div><div class="row">${logo(p.model)}<b>${esc(p.name)}</b></div><div class="bubble">正在回答…</div>`);
+  box.scrollTop=box.scrollHeight;
+  const reply=box.lastElementChild;
+  input.value="";pick.disabled=true;form.dataset.busy="1";
+  try{
+    const data=await api("chat",{id:p.id,question,reset});
+    reply.textContent=data.answer;
+  }catch(err){
+    reply.classList.add("danger");reply.textContent=err.message;
+    if(!input.value)input.value=question;
+  }finally{
+    delete form.dataset.busy;pick.disabled=false;box.scrollTop=box.scrollHeight;
+    if(session===chatSession&&dialog.open)input.focus();
+    refresh();
+  }
+}
+function help(){
+  const p=state?.settings.profiles||[];
+  pop("使用帮助",`<div class="form-body guide">
+    <h3>如何唤醒助手</h3><p>先用「小爱同学」唤醒音箱，再说助手的触发词和问题。每轮提问都需要触发词。</p>
+    ${p.map(m=>`<p class="example">小爱同学，${esc(m.keyword.replaceAll(" ",""))}，请介绍一下自己。</p>`).join("")}
+    <h3>如何管理服务</h3><p>Mac 登录后，XiaoGPT 会在后台启动。关闭网页不会停止监听。暂停状态会保留，要再次接收语音请点「恢复监听」。小米登录失效时，在项目目录运行「重新登录小米.command」。</p>
+    <h3>记录与隐私</h3><p>只有匹配助手的语音和后台文字会话会保存在本机。模型请求发送至配置的接口，普通小爱指令不保存。每个助手分别保留最近五轮临时上下文，删除记录不清除当前模型上下文。</p></div>`);
+}
+function busy(el,yes){
+  if(!el)return;
+  el.disabled=yes;
+  el.classList.toggle("busy",yes);
+}
+async function save(data){
+  const result=await api("save",data);
+  refreshSeq++;
+  if(dialog.open)dialog.close();
+  accept(result,true);
+  toast("设置已保存");
+}
+async function action(btn){
+  const {act:name,id}=btn.dataset;
+  switch(name){
+    case "nav":
+      if(innerWidth<=850)document.body.classList.toggle("menu-open");
+      else document.body.classList.toggle("fold");
+      break;
+    case "theme":
+      document.documentElement.dataset.theme=dark()?"light":"dark";
+      localStorage.setItem("xiaogpt-theme",document.documentElement.dataset.theme);
+      shell();break;
+    case "help":help();break;
+    case "reload":await refresh(true);break;
+    case "control":{
+      const data=await api("control",{action:id});
+      refreshSeq++;accept(data);
+      toast(id==="pause"?"已暂停监听":"正在连接音箱");break;
+    }
+    case "close":dialog.close();break;
+    case "edit":edit(model(id));break;
+    case "add":edit();break;
+    case "new":newChatModal(id);break;
+    case "record":record(Number(id));break;
+    case "copy":await navigator.clipboard.writeText($("#answer").textContent);toast("已复制回答");break;
+    case "test":{
+      const data=id?model(id):Object.fromEntries(new FormData($("#profile")));
+      const res=await api("test",data);
+      toast("连接成功，用时 "+seconds(res.elapsed)+" 秒");
+      break;
+    }
+    case "remove":
+      if(confirm("删除该助手并重新连接音箱？已保存的对话记录与钥匙串密钥将保留。")){
+        await save({action:"delete",id,revision:$("#profile").elements.revision.value});
+      }
+      break;
+    case "delete":
+      if(confirm("永久删除这条本地对话记录？")){
+        await api("delete",{id:Number(id)});
+        dialog.close();
+        await refresh();
+        if(page()==="history")await history();
+        toast("已删除记录");
+      }
+      break;
+    case "more":await history(true);break;
+  }
+}
+document.addEventListener("click",async e=>{
+  if(e.target.closest("#sidebar a"))document.body.classList.remove("menu-open");
+  const btn=e.target.closest("[data-act]");
+  if(!btn)return;
+  busy(btn,true);
+  try{await action(btn);}catch(err){fail(err);}finally{busy(btn,false);}
+});
+document.addEventListener("submit",async e=>{
+  e.preventDefault();
+  const f=e.target, kind=f.getAttribute("id"), btn=f.querySelector('button[type="submit"]');
+  if(btn.disabled)return;
+  busy(btn,true);
+  try{
+    if(kind==="chat")return await chat(f);
+    const data=Object.fromEntries(new FormData(f));
+    if(kind==="settings"){
+      f.querySelectorAll("input[type=checkbox]").forEach(el=>data[el.name]=el.checked);
+      data.days=Number(data.days);
+      if(data.days>0&&(!state.settings.days||data.days<state.settings.days)&&!confirm("较早的本地对话将按新期限删除，确定继续？"))return;
+    }
+    await save({...data,action:kind});
+  }catch(err){fail(err);}finally{busy(btn,false);}
+});
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape")document.body.classList.remove("menu-open");
+  if(e.target.matches("#chat textarea")&&e.key==="Enter"&&!e.shiftKey&&!e.isComposing){
+    e.preventDefault();$("#chat").requestSubmit();
+  }
+});
+document.addEventListener("input",e=>{
+  if(e.target.id==="search"){
+    clearTimeout(filterTimer);filterTimer=setTimeout(()=>history().catch(fail),230);
+  }
+});
+document.addEventListener("change",e=>{
+  if(e.target.matches("#source,#who")) history().catch(fail);
+  if(e.target.id==="select-model")resetChat();
+});
+dialog.addEventListener("close",()=>{
+  if(dialog.open)return;
+  if(dialog.contains($("#toast")))document.body.append($("#toast"));
+  dialog.replaceChildren();
+  chatSession++;
+});
+addEventListener("hashchange",()=>render());
+document.addEventListener("visibilitychange",()=>{if(!document.hidden)refresh();});
+setInterval(()=>{if(!document.hidden)refresh();},4500);
+setInterval(tick,1000);
+shell();refresh();

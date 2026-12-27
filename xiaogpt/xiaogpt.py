@@ -92,8 +92,10 @@ class MiAccount(miservice.MiAccount):
 
 
 class MiGPT:
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, *, chatbot_factory=Chatbot):
         self.config = config
+        self.chatbot_factory = chatbot_factory
+        self.last_poll_at = 0.0
 
         self.mi_token_home = Path(
             os.getenv("XIAOGPT_MI_TOKEN_PATH", Path.home() / ".mi.token")
@@ -104,18 +106,20 @@ class MiGPT:
         self.mina_service = None
         self.miio_service = None
         self.in_conversation = False
+        self._chatbots: dict[str, Chatbot] = {}
         self.polling_event = asyncio.Event()
         self.last_record = asyncio.Queue(1)
         # setup logger
         self.log = logging.getLogger("xiaogpt")
         self.log.setLevel(logging.DEBUG if config.verbose else logging.INFO)
-        self.log.addHandler(RichHandler())
-        self.log.debug(config)
+        if not self.log.handlers:
+            self.log.addHandler(RichHandler())
+        self.log.debug("Hardware: %s, model: %s", config.hardware, config.model)
         self.mi_session = ClientSession()
 
     async def close(self):
-        if "chatbot" in self.__dict__:
-            await self.chatbot.close()
+        for chatbot in self._chatbots.values():
+            await chatbot.close()
         await self.mi_session.close()
 
     async def poll_latest_ask(self):
@@ -156,6 +160,7 @@ class MiGPT:
         await self._init_data_hardware()
         self.mi_session.cookie_jar.update_cookies(self.get_cookie())
         self.cookie_jar = self.mi_session.cookie_jar
+        self.__dict__.pop("tts", None)  # Bind playback to the refreshed MiNA service.
         self.tts  # init tts
 
     async def login_miboy(self, refresh_token: bool = False):
@@ -227,9 +232,16 @@ class MiGPT:
             )
             return parse_cookie_string(cookie_string)
 
-    @functools.cached_property
+    @property
     def chatbot(self) -> Chatbot:
-        return Chatbot(self.config)
+        return self._chatbot_for("")
+
+    def _chatbot_for(self, keyword: str) -> Chatbot:
+        # All primary keywords share one conversation. Each extra model owns its own.
+        route = keyword if keyword in self.config.keyword_models else ""
+        if route not in self._chatbots:
+            self._chatbots[route] = self.chatbot_factory(self.config.for_keyword(route))
+        return self._chatbots[route]
 
     async def simulate_xiaoai_question(self):
         data = MI_ASK_SIMULATE_DATA
@@ -246,15 +258,39 @@ class MiGPT:
 
         return data
 
-    def need_ask_gpt(self, record):
-        if not record:
-            return False
-        query = record.get("query", "")
-        return (
-            self.in_conversation
+    @functools.cached_property
+    def _keyword_patterns(self) -> dict[str, re.Pattern[str]]:
+        # A space in a configured phrase marks a pause that ASR may omit or punctuate.
+        pause = r"[\s,，、。.!！?？:：…]*"
+        wakeup = rf"(?:{re.escape(WAKEUP_KEYWORD)}{pause})?"
+        patterns = {}
+        keywords = [*self.config.keyword_models, *self.config.keyword]
+        for word in sorted(
+            keywords, key=lambda w: len("".join(w.split())), reverse=True
+        ):
+            phrase = pause.join(re.escape(part) for part in word.split())
+            if phrase:
+                patterns[word] = re.compile(wakeup + phrase + pause, re.IGNORECASE)
+        return patterns
+
+    def _route_question(self, record: dict | None) -> tuple[str, str]:
+        query = ((record or {}).get("query") or "").strip()
+        for keyword, pattern in self._keyword_patterns.items():
+            if match := pattern.match(query):
+                return keyword, query[match.end() :]
+        if (
+            self.config.start_conversation
+            and self.in_conversation
             and not query.startswith(WAKEUP_KEYWORD)
-            or query.lower().startswith(tuple(w.lower() for w in self.config.keyword))
-        )
+        ):
+            return "", query
+        return "", ""
+
+    def _question(self, record: dict | None) -> str:
+        return self._route_question(record)[1]
+
+    def need_ask_gpt(self, record):
+        return bool(self._question(record))
 
     def need_change_prompt(self, record):
         query = record.get("query", "")
@@ -294,7 +330,10 @@ class MiGPT:
                     print("Maybe outof date trying to re init it")
                     await self._retry()
             else:
-                return self._get_last_query(data)
+                record = self._get_last_query(data)
+                if data.get("code", 0) == 0 and data.get("data"):
+                    self.last_poll_at = time.time()
+                return record
         return None
 
     async def _retry(self):
@@ -354,44 +393,45 @@ class MiGPT:
         message = message.replace("*", "")
         return message
 
-    async def ask_gpt(self, query: str) -> AsyncIterator[str]:
+    async def ask_gpt(
+        self, query: str, chatbot: Chatbot | None = None
+    ) -> AsyncIterator[str]:
+        chatbot = chatbot or self.chatbot
         if not self.config.stream:
-            answer = await self.chatbot.ask(query, **self.config.gpt_options)
+            answer = await chatbot.ask(query, **chatbot.config.gpt_options)
             message = self._normalize(answer) if answer else ""
             yield message
             return
 
         async def collect_stream(queue):
-            async for message in self.chatbot.ask_stream(
-                query, **self.config.gpt_options
+            async for message in chatbot.ask_stream(
+                query, **chatbot.config.gpt_options
             ):
                 await queue.put(message)
-
-        def done_callback(future):
-            queue.put_nowait(EOF)
-            if future.exception():
-                self.log.error(future.exception())
 
         self.polling_event.set()
         queue = asyncio.Queue()
         is_eof = False
         task = asyncio.create_task(collect_stream(queue))
-        task.add_done_callback(done_callback)
-        while True:
-            if is_eof or not self.last_record.empty():
-                break
-            message = await queue.get()
-            if message is EOF:
-                break
-            while not queue.empty():
-                if (next_msg := queue.get_nowait()) is EOF:
-                    is_eof = True
+        task.add_done_callback(lambda _: queue.put_nowait(EOF))
+        try:
+            while not is_eof and self.last_record.empty():
+                message = await queue.get()
+                if message is EOF:
                     break
-                message += next_msg
-            if message:
-                yield self._normalize(message)
-        self.polling_event.clear()
-        task.cancel()
+                while not queue.empty():
+                    if (next_msg := queue.get_nowait()) is EOF:
+                        is_eof = True
+                        break
+                    message += next_msg
+                if message:
+                    yield self._normalize(message)
+            if task.done():
+                task.result()
+        finally:
+            self.polling_event.clear()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def get_if_xiaoai_is_playing(self):
         playing_info = await self.mina_service.player_get_status(self.device_id)
@@ -413,25 +453,40 @@ class MiGPT:
 
     async def run_forever(self):
         await self.init_all_data()
-        task = asyncio.create_task(self.poll_latest_ask())
-        assert task is not None  # to keep the reference to task, do not remove this
+        # A reconnect must stop both the poller and consumer before opening a new session.
+        tasks = [
+            asyncio.create_task(self.poll_latest_ask()),
+            asyncio.create_task(self._listen()),
+        ]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _listen(self):
         print(
-            f"Running xiaogpt now, 用 [green]{'/'.join(self.config.keyword)}[/] 开头来提问"
+            f"Running xiaogpt now, 用 [green]{'/'.join(self._keyword_patterns)}[/] 开头来提问"
         )
-        print(f"或用 [green]{self.config.start_conversation}[/] 开始持续对话")
+        if self.config.start_conversation:
+            print(f"或用 [green]{self.config.start_conversation}[/] 开始持续对话")
         while True:
             self.polling_event.set()
             new_record = await self.last_record.get()
             self.polling_event.clear()  # stop polling when processing the question
             query = new_record.get("query", "").strip()
-            if query == self.config.start_conversation:
+            if (
+                self.config.start_conversation
+                and query == self.config.start_conversation
+            ):
                 if not self.in_conversation:
                     print("开始对话")
                     self.in_conversation = True
                     await self.wakeup_xiaoai()
                 await self.stop_if_xiaoai_is_playing()
                 continue
-            elif query == self.config.end_conversation:
+            elif self.config.end_conversation and query == self.config.end_conversation:
                 if self.in_conversation:
                     print("结束对话")
                     self.in_conversation = False
@@ -443,12 +498,10 @@ class MiGPT:
                 print(new_record)
                 self._change_prompt(new_record.get("query", ""))
 
-            if not self.need_ask_gpt(new_record):
+            keyword, query = self._route_question(new_record)
+            if not query:
                 self.log.debug("No new xiao ai record")
                 continue
-
-            # drop key words
-            query = re.sub(rf"^({'|'.join(self.config.keyword)})", "", query)
 
             print("-" * 20)
             print("问题：" + query + "？")
@@ -458,7 +511,14 @@ class MiGPT:
             else:
                 # waiting for xiaoai speaker done
                 await asyncio.sleep(8)
-            await self.do_tts(f"正在问{self.chatbot.name}请耐心等待")
+            try:
+                chatbot = self._chatbot_for(keyword)
+            except (KeyError, ValueError) as exc:
+                self.log.error("请检查 %s 的模型配置 (%s)", keyword, type(exc).__name__)
+                await self.do_tts("这个助手还没配置好，请检查设置。")
+                continue
+            name = chatbot.config.assistant_name or chatbot.name
+            await self.do_tts(f"正在问{name}，请耐心等待")
             try:
                 print(
                     "以下是小爱的回答：",
@@ -466,11 +526,12 @@ class MiGPT:
                 )
             except IndexError:
                 print("小爱没回")
-            print(f"以下是 {self.chatbot.name} 的回答：", end="")
+            print(f"以下是 {name} ({chatbot.name}) 的回答：", end="")
             try:
-                await self.speak(self.ask_gpt(query))
+                await self.speak(self.ask_gpt(query, chatbot))
             except Exception as e:
-                print(f"{self.chatbot.name} 回答出错 {str(e)}")
+                print(f"{name} 回答出错 ({type(e).__name__})")
+                await self.do_tts(f"{name}暂时无法回答，请稍后再试。")
             else:
                 print("回答完毕")
             if self.in_conversation:

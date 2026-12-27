@@ -3,7 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Literal
 
 import yaml
@@ -62,7 +62,7 @@ class Config:
     # Republic model spec in the form of `provider:model`
     model: str = os.getenv("XIAOGPT_MODEL", "openai:gpt-4o-mini")
     # Defaults to REPUBLIC_<PROVIDER>_API_KEY / REPUBLIC_<PROVIDER>_API_BASE when not given
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     api_base: str | None = None
     # Chat API format, e.g. "chat" for OpenAI-compatible services
     api_format: str | None = None
@@ -71,6 +71,11 @@ class Config:
     proxy: str | None = None
     mi_did: str = os.getenv("MI_DID", "")
     keyword: Iterable[str] = KEY_WORD
+    # Additional triggers select independent models on the same speaker.
+    keyword_models: dict[str, dict[str, str]] = field(default_factory=dict)
+    # The local service can supply keys directly without exporting them to its environment.
+    keyword_keys: dict[str, str] | None = field(default=None, init=False, repr=False)
+    assistant_name: str = ""
     change_prompt_keyword: Iterable[str] = CHANGE_PROMPT_KEY_WORD
     prompt: str = PROMPT
     mute_xiaoai: bool = False
@@ -105,6 +110,30 @@ class Config:
             provider = self.model.split(":", 1)[0]
             if env := PROVIDER_API_KEY_ENVS.get(provider):
                 self.api_key = os.getenv(env, "")
+
+    def for_keyword(self, keyword: str) -> Config:
+        if keyword not in self.keyword_models:
+            return self
+        settings = self.keyword_models[keyword]
+        # Never fall back to the primary provider's key for a different endpoint.
+        env = settings["api_key_env"]
+        key = (
+            os.getenv(env) if self.keyword_keys is None else self.keyword_keys.get(env)
+        )
+        if not key:
+            raise ValueError(f"Missing API key in {env} for {keyword}")
+        return replace(
+            self,
+            model=settings["model"],
+            api_base=settings["api_base"],
+            api_format=settings.get("api_format", "chat"),
+            api_key=key,
+            assistant_name=settings.get("assistant_name", ""),
+            prompt=settings.get("prompt", self.prompt),
+            keyword=[keyword],
+            keyword_models={},
+            gpt_options={},
+        )
 
     @property
     def tts_command(self) -> str:
@@ -157,6 +186,9 @@ class Config:
                     key = "api_key"
                 elif key == "enable_edge_tts":
                     key, value = "tts", "edge"
-                if key in cls.__dataclass_fields__:
+                if (
+                    key in cls.__dataclass_fields__
+                    and cls.__dataclass_fields__[key].init
+                ):
                     result[key] = value
         return result

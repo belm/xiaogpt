@@ -10,6 +10,28 @@ Play ChatGPT and other LLM with Xiaomi AI Speaker
 ![image](https://user-images.githubusercontent.com/15976103/220028375-c193a859-48a1-4270-95b6-ef540e54a621.png)
 ![image](https://user-images.githubusercontent.com/15976103/226802344-9c71f543-b73c-4a47-8703-4c200c434dec.png)
 
+## macOS 本机管理后台
+
+在已安装服务的 Mac 上，双击 `启动小爱.command` 或打开 [XiaoGPT 管理后台](http://127.0.0.1:17321/)。同一台音箱只需一个监听进程。关闭浏览器和终端后服务仍会运行，登录 macOS 时自动启动，异常退出后由 launchd 重新拉起。退出登录或电脑休眠期间无法监听。
+
+- **运行概览** 显示最近一次成功获取小米会话的时间，支持暂停和恢复监听。暂停状态在重启后保留。
+- **语音助手** 可以管理触发词、模型、兼容接口、密钥和提示词。可先测试连接，再保存配置。相同接口地址共用一个 macOS 钥匙串条目，编辑时密钥留空即可沿用。保存变更后监听器会重新连接。
+- **对话记录** 可按来源和助手筛选，支持搜索问答及逐条删除。默认在本机保留 30 天，只记录启用后交给模型的语音提问和后台文字对话。模型请求会发送到对应的接口。
+- **服务设置** 可以调整音箱参数和记录保留时间。缩短期限会清理超期记录，选择“不再记录”会保留现有记录并暂停自动清理。
+- **运行日志** 可查看连接、重试和配置变更。小米登录过期时，双击 `重新登录小米.command` 并在终端完成验证。
+
+后台仅监听 `127.0.0.1:17321`，没有单独的网页登录密码，请在受信任的 Mac 上使用。生效的配置和记录分别位于 `~/Library/Application Support/XiaoGPT/` 下的 `xiao_config.yaml` 和 `console.sqlite3`。首次安装从项目目录复制配置，以后更新代码会保留后台配置和记录。
+
+本机安装脚本使用 `/opt/homebrew/bin/python3` 和 `~/.local/bin/uv` 的离线依赖缓存。安装前准备好项目配置及小米登录会话，并停止原有的前台监听脚本。更新项目代码后在项目根目录重新执行 `install` 即可。
+
+```bash
+python3 scripts/macos_service.py install    # 安装或更新并启动
+python3 scripts/macos_service.py status     # 查看启动项是否已加载
+python3 scripts/macos_service.py stop       # 暂停整个服务，直到再次启动或登录
+python3 scripts/macos_service.py start      # 启动服务
+python3 scripts/macos_service.py uninstall  # 移除启动项，保留配置、记录和密钥
+```
+
 ## 支持的 AI 类型
 
 LLM 调用统一由 [Republic](https://getrepublic.org) 完成，支持 [Republic 的所有 provider](https://getrepublic.org/providers/)，包括：
