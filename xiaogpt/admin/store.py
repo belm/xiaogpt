@@ -5,6 +5,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .learning import eligible
 from .memory import SharedMemory
 
 
@@ -13,6 +14,7 @@ class Store:
         self.db = sqlite3.connect(path, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
+            PRAGMA foreign_keys = ON;
             PRAGMA secure_delete = ON;
             CREATE TABLE IF NOT EXISTS conversations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, created REAL NOT NULL,
@@ -47,6 +49,8 @@ class Store:
                 "DELETE FROM conversations WHERE created < ?",
                 (time.time() - 86400 * self.days,),
             )
+        else:
+            self.db.execute("DELETE FROM memory_queue")
 
     def event(self, message, level="info"):
         self.db.execute(
@@ -63,22 +67,36 @@ class Store:
             for row in self.db.execute("SELECT * FROM events ORDER BY id DESC LIMIT 80")
         ]
 
-    def record(self, source, config, question, answer, elapsed, ok):
+    def record(self, source, config, question, answer, elapsed, ok, *, learn=False):
         if self.days == 0:
             return
-        return self.db.execute(
-            "INSERT INTO conversations (created,source,assistant,model,question,answer,elapsed,ok) VALUES (?,?,?,?,?,?,?,?)",
-            (
-                time.time(),
-                source,
-                config.assistant_name,
-                config.model.split(":", 1)[1],
-                question,
-                answer,
-                elapsed,
-                int(ok),
-            ),
-        ).lastrowid
+        with self.db:
+            self.db.execute("BEGIN")
+            key = self.db.execute(
+                "INSERT INTO conversations (created,source,assistant,model,question,answer,elapsed,ok) VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    time.time(),
+                    source,
+                    config.assistant_name,
+                    config.model.split(":", 1)[1],
+                    question,
+                    answer,
+                    elapsed,
+                    int(ok),
+                ),
+            ).lastrowid
+            if (
+                learn
+                and ok
+                and self.memory.automatic
+                and self.memory.active(config)
+                and eligible(question, answer)
+            ):
+                self.db.execute(
+                    "INSERT INTO memory_queue (record_id,profile) VALUES (?,?)",
+                    (key, config.profile_id),
+                )
+            return key
 
     def history(self, *, search="", source="", assistant="", before=0, limit=25):
         where, params = [], []

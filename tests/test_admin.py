@@ -400,7 +400,9 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
         self.store.record("voice", cfg, "do not save", "answer", 200, True)
         self.assertEqual(self.store.summary()["total"], 26)
 
-    async def share(self, members=("main", "SECOND_KEY"), rounds=5, code=200):
+    async def share(
+        self, members=("main", "SECOND_KEY"), rounds=5, code=200, automatic=False
+    ):
         return await self.post(
             "memory",
             {
@@ -409,6 +411,7 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
                 "settings_revision": self.cfg.revision,
                 "members": list(members),
                 "rounds": rounds,
+                "automatic": automatic,
             },
             code,
         )
@@ -547,6 +550,101 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
             "新内容",
             str(self.store.memory.messages(self.cfg.config(), "voice", "你好")),
         )
+
+    async def test_auto_memory_compares_new_statements_across_assistants(self):
+        await self.share(automatic="yes", code=400)
+        await self.share()
+        await self.memory("save", text="喜欢骑车")
+        speaker = await self.connect()
+        main = speaker._chatbot_for("小弟 小弟")
+        other = speaker._chatbot_for("小欧 小欧")
+        requests = []
+        answers = []
+
+        async def respond(transport, request):
+            body = json.loads(request.content)
+            msgs = body["messages"]
+            if "整理这台音箱" not in msgs[0]["content"]:
+                answers.append(msgs)
+                return completion(body)
+            payload = json.loads(msgs[1]["content"])
+            requests.append((request.url.host, payload))
+            existing = payload["existing"]
+            if len(requests) == 1:
+                result = {"id": 0, "text": "早晨喝咖啡", "quote": "每天早晨喝咖啡"}
+            else:
+                result = {
+                    "id": existing[0]["id"],
+                    "text": "已经戒咖啡",
+                    "quote": "我已经戒咖啡了",
+                }
+            text = json.dumps({"changes": [result]})
+            return httpx2.Response(
+                200,
+                json={"choices": [{"message": {"role": "assistant", "content": text}}]},
+            )
+
+        with patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", respond):
+            await main.ask("开启前的提问")
+            public = await self.share(automatic=True)
+            self.assertTrue(public["automatic"])
+            self.assertEqual(public["pending"], 0)
+            _ = [part async for part in main.ask_stream("我每天早晨喝咖啡")]
+            await main.ask("今晚不喝")
+            await other.ask("我已经戒咖啡了")
+            await self.rt.learner.process()
+            self.assertFalse(requests)
+            self.assertEqual(self.store.memory.public()["pending"], 3)
+            with patch("xiaogpt.admin.learning.QUIET", 0):
+                await self.rt.learner.process()
+                await self.rt.learner.process()
+            self.assertEqual([r[0] for r in requests], ["one.example", "two.example"])
+            first, second = (r[1] for r in requests)
+            self.assertTrue(first["existing"][0]["pinned"])
+            self.assertEqual(first["existing"][0]["text"], "喜欢骑车")
+            self.assertEqual(
+                [r["text"] for r in first["new"]], ["我每天早晨喝咖啡", "今晚不喝"]
+            )
+            self.assertEqual(
+                second["new"], [{"source": "voice", "text": "我已经戒咖啡了"}]
+            )
+            self.assertEqual(second["existing"][0]["text"], "早晨喝咖啡")
+            self.assertFalse(second["existing"][0]["pinned"])
+            self.assertNotIn("你好。今天不错", str(requests))
+            self.assertNotIn("开启前", str(requests))
+            data = self.store.memory.public()
+            self.assertEqual(data["pending"], 0)
+            self.assertEqual(len(data["recent"]["voice"]), 3)
+            self.assertEqual(data["items"][0]["id"], second["existing"][0]["id"])
+            self.assertEqual(data["items"][0]["source"], "auto")
+            self.assertEqual(self.store.summary()["total"], 4)
+            await self.rt.chat("main", "平常喝什么", True)
+            self.assertIn("已经戒咖啡", str(answers[-1]))
+            self.assertNotIn("早晨喝咖啡", str(answers[-1]))
+            self.assertNotIn("咖啡", str(self.store.events()))
+
+    async def test_learning_disabled_revoked_or_not_recording(self):
+        await self.share(automatic=True)
+        with patch.object(
+            httpx2.AsyncHTTPTransport,
+            "handle_async_request",
+            side_effect=lambda request: completion(json.loads(request.content)),
+        ):
+            await self.rt.chat("main", "记住我喜欢下棋", False)
+            await self.rt.chat("main", "我的验证码是1234", False)
+            await self.rt.chat("SECOND_KEY", "这件事不要记，我喜欢甜食", False)
+            await self.rt.chat("SECOND_KEY", "我经常跑步", False)
+            self.assertEqual(self.store.memory.public()["pending"], 1)
+            self.assertEqual((await self.share(["main"], automatic=True))["pending"], 0)
+            await self.rt.chat("SECOND_KEY", "未共享的发言", False)
+            self.assertEqual(self.store.memory.public()["pending"], 0)
+            await self.rt.chat("main", "只记录这条", False)
+            self.assertEqual(self.store.memory.public()["pending"], 1)
+            await self.post(
+                "save", {**self.cfg.public(), "action": "settings", "days": 0}
+            )
+            await self.rt.chat("main", "关闭记录后的发言", False)
+            self.assertEqual(self.store.memory.public()["pending"], 0)
 
     async def test_context_bounds_reset_and_no_recording(self):
         await self.share(rounds=3)

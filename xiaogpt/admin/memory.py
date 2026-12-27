@@ -1,4 +1,4 @@
-"""Explicit shared notes and short, channel-local conversation windows."""
+"""Shared notes and short, channel-local conversation windows."""
 
 import json
 import re
@@ -57,10 +57,17 @@ class SharedMemory:
                 id INTEGER PRIMARY KEY CHECK(id=1),
                 members TEXT NOT NULL, rounds INTEGER NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS memory_queue (
+                record_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                profile TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+                retry_at REAL NOT NULL DEFAULT 0
+            );
         """)
         row = db.execute("SELECT members,rounds FROM sharing WHERE id=1").fetchone()
         self.members = json.loads(row["members"]) if row else {}
         self.rounds = row["rounds"] if row else 5
+        flag = db.execute("SELECT value FROM state WHERE name='auto_memory'").fetchone()
+        self.automatic = bool(flag and flag[0])
         self.revision = secrets.token_hex(8)
         self.turns = {"voice": [], "web": []}
         self.generation = {"voice": 0, "web": 0}
@@ -68,11 +75,25 @@ class SharedMemory:
     def active(self, config):
         return self.members.get(config.profile_id) == endpoint(config.api_base)
 
-    def configure(self, members, rounds):
-        self.db.execute(
-            "INSERT OR REPLACE INTO sharing VALUES (1,?,?)",
-            (json.dumps(members), rounds),
-        )
+    def configure(self, members, rounds, automatic=None):
+        if automatic is None:
+            automatic = self.automatic
+        with self.db:
+            self.db.execute("BEGIN")
+            self.db.execute(
+                "INSERT OR REPLACE INTO state VALUES ('auto_memory',?)",
+                (int(automatic),),
+            )
+            if not automatic:
+                self.db.execute("DELETE FROM memory_queue")
+            for pid, base in self.members.items():
+                if members.get(pid) != base:
+                    self.db.execute("DELETE FROM memory_queue WHERE profile=?", (pid,))
+            self.db.execute(
+                "INSERT OR REPLACE INTO sharing VALUES (1,?,?)",
+                (json.dumps(members), rounds),
+            )
+        self.automatic = automatic
         self.members = members
         self.rounds = rounds
         self.changed()
@@ -144,15 +165,30 @@ class SharedMemory:
             type(key) is not int or not any(r["id"] == key for r in items)
         ):
             raise Invalid("这条记忆已不存在，请刷新")
+        if source == "auto" and any(
+            r["id"] == key and r["source"] != "auto" for r in items
+        ):
+            raise Invalid("自动整理不能修改手动保存的记忆")
         for item in items:
             if item["text"] == text:
                 if key is not None and key != item["id"]:
                     raise Invalid("已经有相同的记忆")
+                if item["source"] == "auto" and source != "auto":
+                    # An explicit confirmation pins a previously inferred fact.
+                    key = item["id"]
+                    break
                 return False
-        if key is None and len(items) >= MAX_NOTES:
-            raise Invalid(f"最多保存 {MAX_NOTES} 条记忆，请先在后台整理")
-        if sum(len(r["text"]) for r in items if r["id"] != key) + len(text) > MAX_TOTAL:
-            raise Invalid(f"记忆合计最多 {MAX_TOTAL} 个字，请先在后台整理")
+        others = [item for item in items if item["id"] != key]
+        size = sum(len(r["text"]) for r in others) + len(text)
+        evict = []
+        for item in reversed(others):
+            if len(others) - len(evict) < MAX_NOTES and size <= MAX_TOTAL:
+                break
+            if item["source"] == "auto":
+                evict.append((item["id"],))
+                size -= len(item["text"])
+        if len(others) - len(evict) >= MAX_NOTES or size > MAX_TOTAL:
+            raise Invalid(f"长期记忆最多 {MAX_NOTES} 条、合计 {MAX_TOTAL} 个字")
         if key is None:
             self.db.execute(
                 "INSERT INTO shared_notes(text,source,updated) VALUES (?,?,?)",
@@ -163,7 +199,9 @@ class SharedMemory:
                 "UPDATE shared_notes SET text=?,source=?,updated=? WHERE id=?",
                 (text, source, time.time(), key),
             )
-        self.changed(clear=key is not None)
+        self.db.executemany("DELETE FROM shared_notes WHERE id=?", evict)
+        # Background consolidation must not interrupt an ongoing conversation.
+        self.changed(clear=source != "auto" and key is not None)
         return True
 
     def local_answer(self, query, source):
@@ -211,12 +249,15 @@ class SharedMemory:
         return {
             "members": list(self.members),
             "rounds": self.rounds,
+            "automatic": self.automatic,
             "revision": self.revision,
         }
 
     def public(self):
+        pending = self.db.execute("SELECT COUNT(*) FROM memory_queue").fetchone()[0]
         return {
             **self.summary(),
+            "pending": pending,
             "items": self.notes(),
             "limits": {"total": MAX_TOTAL, "count": MAX_NOTES, "length": MAX_NOTE},
             "recent": {
@@ -245,6 +286,8 @@ class SharedMemory:
                     ).rowcount
                 ):
                     raise Invalid("请选择已有的记忆")
+                # A pending transcript must never resurrect a deleted note.
+                self.db.execute("DELETE FROM memory_queue")
                 self.changed()
             case "clear":
                 if data.get("source") not in ("voice", "web"):
@@ -257,14 +300,16 @@ class SharedMemory:
                     p["id"]: endpoint(p["base"]) for p in settings.public()["profiles"]
                 }
                 ids, rounds = data.get("members"), data.get("rounds")
+                automatic = data.get("automatic", self.automatic)
                 if (
                     not isinstance(ids, list)
                     or not all(isinstance(pid, str) and pid in available for pid in ids)
                     or type(rounds) is not int
                     or rounds not in WINDOWS
+                    or type(automatic) is not bool
                 ):
                     raise Invalid("请检查共享助手及最近对话轮数")
-                self.configure({pid: available[pid] for pid in ids}, rounds)
+                self.configure({pid: available[pid] for pid in ids}, rounds, automatic)
             case _:
                 raise Invalid("不支持的记忆操作")
         return self.public()

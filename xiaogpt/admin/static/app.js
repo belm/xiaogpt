@@ -141,11 +141,15 @@ async function loadMemory(){
   const data=await api("memory");
   if(ticket!==memoryRequest||!$("#memory-page"))return;
   memoryData=data;
-  const {members,rounds,items,recent,limits}=data;
+  const {members,rounds,items,recent,limits,automatic,pending}=data;
   const people=state.settings.profiles.filter(p=>members.includes(p.id));
   const example=people[0]?.keyword.replaceAll(" ","")||"小弟";
+  const learning=automatic&&people.length&&state.settings.days;
+  const status=!automatic?"自动整理已关闭":!people.length?"等待选择助手":!state.settings.days?"已暂停 · 对话记录已关闭":pending?`待整理 ${pending} 轮`:"自动整理已开启";
+  const hint=learning?"照常聊天就好。停聊 15 分钟、累计 5 轮或等待 30 分钟后，助手会对照已有记忆整理新发言。手动保存的内容始终保留。":
+    people.length?`说「小爱同学，${esc(example)}，记住我喜欢清淡的菜」可以立即保存偏好。`:"可先添加记忆，选中助手后生效。";
   const count=items.reduce((n,item)=>n+Array.from(item.text).length,0);
-  const authors={voice:"语音添加",web:"对话添加",manual:"手动添加"};
+  const authors={voice:"语音添加",web:"对话添加",manual:"手动添加",auto:"自动提炼"};
   const notes=items.map(r=>`<article class="note">
     <div class="grow"><p>${esc(r.text)}</p><small>${authors[r.source]} · ${date(r.updated,true)}</small></div>
     ${tool("edit-note","编辑记忆","edit",`data-id="${r.id}"`)}${tool("delete-note","删除记忆","trash",`data-id="${r.id}"`)}
@@ -161,14 +165,14 @@ async function loadMemory(){
     </section>`;
   };
   patch("#memory-page",`<section class="panel inset sharing">
-    <div class="row wrap"><h2>共享助手</h2><div class="spacer"></div>${act("sharing","共享设置","settings")}</div>
+    <div class="row wrap"><h2>共享助手</h2><span class="tag">${i(pending?"clock":"spark",15)}${status}</span><div class="spacer"></div>${act("sharing","共享设置","settings")}</div>
     <div class="row wrap">${people.map(p=>`<span class="person">${logo(p.model)}${esc(p.name)}</span>`).join("")||"<small>尚未开启，请先选择共享记忆的助手。</small>"}</div>
     <p>每次提问时，当前助手的模型接口会收到全部长期记忆${rounds?"和同一入口的最近 "+rounds+" 轮对话":""}。请勿保存敏感信息。</p>
   </section><div class="overview-grid">
     <section class="panel notes"><div class="panel-title wrap"><h2>长期记忆 <small class="count">${items.length} / ${limits.count}</small></h2>
     <small>${count} / ${limits.total} 字</small></div>
-    <div class="hint">${i("bulb",17)}<span>${people.length?`试着说「小爱同学，${esc(example)}，记住我喜欢清淡的菜。」`:"可先添加记忆，选中助手后生效。"}长期保存在本机，直到你删除。</span></div>
-    ${notes||`<div class="empty"><div class="empty-icon">${i("memory",25)}</div><b>还没有长期记忆</b><span>可以先记下称呼、习惯或偏好</span>${act("add-note","添加第一条","plus","subtle")}</div>`}
+    <div class="hint">${i("bulb",17)}<span>${hint}</span></div>
+    ${notes||empty("还没有长期记忆",learning?"从新对话中提炼的习惯和偏好会显示在这里":"可以先记下称呼、习惯或偏好")}
     </section><section class="panel contexts"><div class="panel-title"><h2>最近上下文</h2></div>
       <p>两位助手可在同一入口接着聊。语音和文字分开，闲置 30 分钟后清空。</p>
       ${channel("voice")}${channel("web")}
@@ -180,7 +184,7 @@ function editNote(item,fromRecord=false){
     <input type="hidden" name="revision" value="${esc(revision)}">
     ${item?.id?`<input type="hidden" name="id" value="${item.id}">`:""}
     <div class="form-body"><label class="field">记忆内容<textarea name="text" maxlength="200" rows="4" required placeholder="例如，我喜欢简短的回答，先说结论。">${esc(item?.text)}</textarea></label>
-    <small>每条最多 200 字。保存后，参与共享的助手会将这条内容发给各自的模型接口。${item?.id?"修改内容将清空近期上下文。":""}</small></div>
+    <small>每条最多 200 字。保存后，参与共享的助手会将这条内容发给各自的模型接口。${item?.id?"修改后将保护这条记忆，并清空近期上下文。":""}</small></div>
     <div class="dialog-actions"><div class="spacer"></div>${saveButton("保存记忆")}</div></form>`);
   $("#note textarea").focus();
 }
@@ -193,7 +197,9 @@ function sharingOptions(){
     ${state.settings.profiles.map(p=>`<label class="member row">${logo(p.model)}<span class="grow"><b>${esc(p.name)}</b><small>${esc(p.base)}</small></span>
     <input type="checkbox" name="members" value="${esc(p.id)}" ${m.members.includes(p.id)?"checked":""}></label>`).join("")}
     <label class="field">每个入口共享的最近对话<select name="rounds">${options({0:"仅共享长期记忆",3:"最近 3 轮",5:"最近 5 轮",10:"最近 10 轮"},m.rounds)}</select></label>
-    <small>只会向当前提问的模型发送长期记忆和对应的上下文。取消全部勾选可停止共享。保存后清空最近上下文，保留长期记忆和历史记录。</small></div>
+    <small>保存设置会清空最近上下文，保留长期记忆和历史记录。</small>
+    ${toggle("automatic","自动整理长期记忆","将新增的用户发言和已有记忆分批交给原助手的模型整理，可能产生额外费用。需开启对话记录。关闭将取消待整理任务。",m.automatic)}
+    <small>自动提炼的内容可更新，空间不足时优先淘汰最早的自动记忆。手动保存或编辑的内容受保护。</small></div>
     <div class="dialog-actions"><div class="spacer"></div>${saveButton("保存共享设置")}</div></form>`);
 }
 function previewContext(source){
@@ -234,7 +240,7 @@ async function recognize(form){
   }
 }
 const input=(name,label,value,attrs="")=>`<label class="field">${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
-const toggle=(name,label,desc)=>`<label class="setting"><span><b>${label}</b><small>${desc}</small></span><input type="checkbox" role="switch" name="${name}" ${state.settings[name]?"checked":""}></label>`;
+const toggle=(name,label,desc,checked=state.settings[name])=>`<label class="setting"><span><b>${label}</b><small>${desc}</small></span><input type="checkbox" role="switch" name="${name}" ${checked?"checked":""}></label>`;
 const saveButton=text=>`<button class="btn primary" type="submit">${i("check",17)}${text}</button>`;
 function volumeHint(value){
   if(value===null)return "提示和回答都使用音箱当前音量。";
@@ -266,7 +272,7 @@ function settings(){
     ${toggle("mute_xiaoai","打断小爱原生回答","只在匹配助手触发词时暂停小爱的回答。")}
     ${toggle("stream","流式回答","模型生成完整句子后逐句播报。")}
     ${toggle("use_command","使用 MIoT 指令播报","关闭时使用小米原生语音接口，建议 OH2P 保持关闭。")}
-    <div class="setting retention"><label for="days"><b>对话记录保留时间</b><small>保存在本机。缩短期限会删除更早的记录，关闭记录保留已有内容。</small></label>
+    <div class="setting retention"><label for="days"><b>对话记录保留时间</b><small>缩短期限会删除更早的记录。关闭记录会暂停自动整理并取消待整理任务，保留已有记录。</small></label>
     <select id="days" name="days">${options({0:"不再记录",7:"7 天",30:"30 天",90:"90 天",365:"365 天"},s.days)}</select></div>
     <div class="form-end"><span class="muted">只改音量会从下次提问生效。修改其他设置会重新连接音箱并清空临时上下文。</span>${saveButton("保存设置")}</div></form>`;
 }
@@ -415,8 +421,8 @@ function help(){
     <h3>小爱听错了字怎么办</h3><p>在「语音助手」页测试小爱识别出的文字。自动模式对连续说两遍、每遍至少两个汉字的触发词启用同音匹配。触发词可以连读，也可以停顿。其他读音可另加别名。</p>
     <h3>如何调整回答音量</h3><p>在「服务设置」里将「AI 回答音量」改为「自定义」，调节后保存。所有助手共用该设置，播完会恢复原音量。设为 0% 时仍会生成回答，但不会播报 AI 提示和回答。</p>
     <h3>如何管理服务</h3><p>Mac 登录后，XiaoGPT 会在后台启动。关闭网页不会停止监听。暂停状态会保留，要再次接收语音请点「恢复监听」。小米登录失效时，在项目目录运行「重新登录小米.command」。</p>
-    <h3>如何让助手记住偏好</h3><p>在「共享记忆」里选择助手，提问时说「记住我喜欢清淡的菜」。也可以从对话详情提取记忆，编辑后保存。切换已共享的助手可接着聊，说「清空上下文」可换话题。语音和后台文字的最近对话分开。</p>
-    <h3>记录与隐私</h3><p>被选中的助手会将长期记忆和同一入口内的最近几轮发给自己的模型接口。普通对话不会自动写入长期记忆。长期记忆独立保存在本机，删除对话记录不删除已保存的记忆。</p></div>`);
+    <h3>如何让助手记住偏好</h3><p>在「共享设置」里选择助手并开启自动整理。助手会从新增对话中提炼长期偏好，结合已有记忆去重、更新。说「记住我喜欢清淡的菜」可以立即保存。说「清空上下文」可换话题。</p>
+    <h3>记录与隐私</h3><p>共享助手会将长期记忆和同一入口的最近几轮对话发给自己的模型接口。自动整理会额外调用原助手的接口。删除对话会取消该轮待整理任务，已保存的长期记忆需单独删除。</p></div>`);
 }
 function busy(el,yes){
   if(!el)return;
@@ -466,7 +472,7 @@ async function action(btn){
       break;
     }
     case "delete-note":
-      if(confirm("删除这条长期记忆并清空最近上下文？对话记录会保留。"))
+      if(confirm("删除这条长期记忆并清空最近上下文和待整理任务？原始对话记录会保留。"))
         await changeMemory({action:"delete",id:Number(id),revision:memoryData.revision},"已删除记忆");
       break;
     case "sharing":sharingOptions();break;
@@ -522,6 +528,7 @@ document.addEventListener("submit",async e=>{
     if(kind==="sharing"){
       data.members=new FormData(f).getAll("members");
       data.rounds=Number(data.rounds);
+      data.automatic=f.elements.automatic.checked;
       return await changeMemory({...data,action:"configure"},"共享设置已保存");
     }
     if(kind==="settings"){

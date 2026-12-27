@@ -9,6 +9,7 @@ from pathlib import Path
 
 from xiaogpt.bot import Chatbot
 from xiaogpt.xiaogpt import MiGPT
+from .learning import Learner
 from .memory import command
 from .settings import Invalid, Settings
 from .store import Store
@@ -52,6 +53,8 @@ class RecordedBot(Chatbot):
             raise
         finally:
             elapsed = round((time.monotonic() - start) * 1000)
+            # A reset or permission change during streaming wins.
+            current = shared and generation == self.memory.generation[self.source]
             try:
                 record_id = self.store.record(
                     self.source,
@@ -60,14 +63,14 @@ class RecordedBot(Chatbot):
                     answer or "模型请求失败",
                     elapsed,
                     ok,
+                    learn=current,
                 )
             except Exception as exc:
                 logger.error("Failed to save history (%s)", type(exc).__name__)
                 record_id = None
             if shared:
                 self.history.clear()
-                # A reset or permission change during streaming wins.
-                if ok and generation == self.memory.generation[self.source]:
+                if ok and current:
                     self.memory.append(
                         self.source, self.config, query, answer, record_id
                     )
@@ -96,6 +99,8 @@ class Runtime:
         self.store.days = settings.raw.get("history_days", 30)
         self.store.expire()
         self.store.memory.reconcile(settings.public()["profiles"])
+        self.learner = Learner(store, settings)
+        self.learning_task = None
         self.speaker_cls = speaker_cls
         self.started = time.time()
         self.listener = None
@@ -131,6 +136,8 @@ class Runtime:
         }
 
     def start(self):
+        if self.learning_task is None:
+            self.learning_task = asyncio.create_task(self.learner.run())
         if not self.store.paused and self.listener is None:
             self.phase = "connecting"
             self.listener = asyncio.create_task(self._supervise())
@@ -249,6 +256,9 @@ class Runtime:
         return self.snapshot()
 
     async def close(self):
+        if self.learning_task:
+            self.learning_task.cancel()
+            await asyncio.gather(self.learning_task, return_exceptions=True)
         await self._stop()
         await self._close_chats()
         self.store.db.close()
