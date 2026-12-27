@@ -1,4 +1,5 @@
 const paths = {
+  chart:'M3 3v16a2 2 0 002 2h16M8 16v-4m5 4V5m5 11V9',
   memory:'M5 3h12a2 2 0 0 1 2 2v16H6a3 3 0 0 1-3-3V5a2 2 0 0 1 2-2ZM3 18a3 3 0 0 1 3-3h13M8 3v8l3-2 3 2V3',
   grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   chat:'M6 4h12a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3H9l-6 3V7a3 3 0 0 1 3-3ZM8 10h8M8 14h5',

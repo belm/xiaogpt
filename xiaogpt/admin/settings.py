@@ -15,6 +15,7 @@ import yaml
 from xiaogpt.config import Config, valid_volume
 from xiaogpt.keywords import KeywordMatcher, alias_list, uses_pinyin
 from .tailnet import bypass_model_proxy
+from .voice_settings import voice_public, voice_update
 
 SERVICE = "xiaomi-sound.llm"
 MEMORY_SERVICE = SERVICE + ".memory"
@@ -120,6 +121,31 @@ def profiles(raw):
         yield item["api_key_env"], keyword, item
 
 
+def _routes(raw):
+    # A grant is tied to both concrete profiles and providers. Never infer a new
+    # destination when a profile disappears, or gets pointed at a different API.
+    return {
+        pid: [p["api_base"], p["model"], p.get("api_format") or "chat"]
+        for pid, _, p in profiles(raw)
+    }
+
+
+def _grants(raw):
+    routes = _routes(raw)
+    result = {}
+    for pid, grant in raw.get("failovers", {}).items():
+        target = grant.get("id")
+        if (
+            pid in routes
+            and target in routes
+            and pid != target
+            and routes[pid] == grant.get("source")
+            and routes[target] == grant.get("target")
+        ):
+            result[pid] = grant
+    return result
+
+
 def matcher(raw):
     return KeywordMatcher(
         raw["keyword"],
@@ -171,15 +197,18 @@ class Settings:
             "did": str(self.raw.get("mi_did", "")),
             "days": self.raw.get("history_days", 30),
             **{name: bool(self.raw.get(name)) for name in FLAGS},
+            **voice_public(self.raw),
         }
 
     def public(self):
         rows = []
+        grants = _grants(self.raw)
         for pid, kw, item in profiles(self.raw):
             mode = item.get("keyword_match", "auto")
             rows.append(
                 {
                     "id": pid,
+                    "fallback": grants.get(pid, {}).get("id", ""),
                     "keyword": kw,
                     "keyword_match": mode,
                     "keyword_aliases": alias_list(item.get("keyword_aliases", [])),
@@ -237,6 +266,26 @@ class Settings:
             if profile == pid:
                 return self.config().for_keyword(kw)
         raise Invalid("助手不存在，请刷新页面")
+
+    def fallback(self, config):
+        grant = _grants(self.raw).get(config.profile_id)
+        if not grant or grant["source"] != [
+            config.api_base,
+            config.model,
+            config.api_format or "chat",
+        ]:
+            return None
+        try:
+            target = self.for_profile(grant["id"])
+        except ValueError:
+            return None
+        if (
+            grant["target"]
+            == [target.api_base, target.model, target.api_format or "chat"]
+            and target.api_key
+        ):
+            return target
+        return None
 
     def prepare_profile(self, data):
         raw = deepcopy(self.raw)
@@ -313,6 +362,28 @@ class Settings:
         key = base = ""
         service = SERVICE
         match data.get("action"):
+            case "restore":
+                from .backup import restore
+
+                raw = restore(self, data)
+            case "fallback":
+                pid = field(data, "id", 128, "助手")
+                other = field(data, "target", 128, "备用助手", required=False)
+                routes = _routes(raw)
+                if pid not in routes or (
+                    other and (other not in routes or pid == other)
+                ):
+                    raise Invalid("请选择另一位可用的助手")
+                grants = _grants(raw)
+                if other:
+                    if not all(self.keys.get(routes[p][0]) for p in (pid, other)):
+                        raise Invalid("请先设置两位助手的接口密钥")
+                    grants[pid] = dict(
+                        id=other, source=routes[pid], target=routes[other]
+                    )
+                else:
+                    grants.pop(pid, None)
+                raw["failovers"] = grants
             case "memory_model":
                 if data.get("mode") == "original":
                     raw.pop("memory_model", None)
@@ -339,6 +410,7 @@ class Settings:
                     raise Invalid("不能删除主助手或不存在的助手")
                 del raw["keyword_models"][word]
             case "settings":
+                voice_update(raw, data)
                 hardware = field(data, "hardware", 32, "硬件型号").upper()
                 did = field(data, "did", 32, "设备 DID")
                 if not re.fullmatch("[A-Z0-9_-]+", hardware) or not re.fullmatch(
@@ -362,6 +434,13 @@ class Settings:
                     raw[name] = data[name]
             case _:
                 raise Invalid("不支持的操作")
+        if "failovers" in raw:
+            # Remove stale grants on write so reverting a URL cannot revive consent.
+            grants = _grants(raw)
+            if grants:
+                raw["failovers"] = grants
+            else:
+                raw.pop("failovers")
         if raw == self.raw and not key:
             return False
         # Write the new file first. A Keychain error must not replace the working config.

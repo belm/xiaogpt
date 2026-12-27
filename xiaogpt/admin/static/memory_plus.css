@@ -1,0 +1,24 @@
+.note-filters {gap:6px;margin:1px 21px 15px}
+.note-filters button {font-size:12px;color:var(--text);background:var(--soft);border:1px solid transparent;border-radius:12px;padding:4px 10px}
+.note-filters button:hover {border-color:var(--line)}
+.note-filters button[aria-pressed=true] {font-weight:600;background:var(--tint);color:var(--brand)}
+.note-kind,.note-info {font-size:12px;gap:6px 12px;color:var(--muted)}
+.note-kind {margin:0 0 8px}
+.note-kind .tag {background:var(--tint);color:var(--brand)}
+.note-kind .row,.note-info button {gap:4px}
+.note-info {margin-top:8px}
+.note-info button,.habit-candidate button {color:var(--brand)}
+.note-info button:hover,.habit-candidate button:hover {text-decoration:underline}
+.note .tool {margin-top:-3px}
+.habit-panel {padding-bottom:17px}
+.habit-panel p {margin-inline:22px;font-size:13px;color:var(--muted);line-height:1.8}
+.habit-candidate {margin:14px 22px 0;border-top:1px solid var(--line);padding-top:14px;font-size:13px}
+.habit-candidate small {font-size:12px;margin-top:2px}
+.review-stats {margin:0 22px 18px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;background:var(--soft);padding:14px;border-radius:12px}
+.review-stats b {font-size:17px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.review-stats small {font-size:12px}
+.review-stats>small {grid-column:1/-1;line-height:1.75}
+@media(max-width:650px){
+  .note-filters,.habit-panel p,.habit-candidate,.review-stats {margin-inline:16px}
+  .review-stats {grid-template-columns:repeat(2,minmax(0,1fr))}
+}

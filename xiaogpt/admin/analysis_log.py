@@ -57,6 +57,14 @@ class AnalysisLog:
                     WHERE note_id=OLD.id;
             END;
         """)
+        columns = {r["name"] for r in db.execute("PRAGMA table_info(analysis_runs)")}
+        for name, kind in (
+            ("kind", "TEXT NOT NULL DEFAULT 'model'"),
+            ("input_tokens", "INTEGER"),
+            ("output_tokens", "INTEGER"),
+        ):
+            if name not in columns:
+                db.execute(f"ALTER TABLE analysis_runs ADD COLUMN {name} {kind}")
 
     def record(
         self,
@@ -70,28 +78,36 @@ class AnalysisLog:
         quotes=(),
         reason="",
         retry_at=None,
+        kind="model",
+        usage=None,
     ):
         # The caller commits this entry with the corresponding queue and note edits.
         elapsed = round((time.monotonic() - started) * 1000)
         key = self.db.execute(
             """INSERT INTO analysis_runs
-               (created,elapsed,model,attempt,existing,status,reason,retry_at)
-               VALUES (?,?,?,?,?,?,?,?)""",
+               (created,elapsed,model,attempt,existing,status,reason,retry_at,kind,
+                input_tokens,output_tokens) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 time.time(),
                 elapsed,
                 model,
-                batch[0]["attempts"] + 1,
+                1 if kind == "habit" else batch[0]["attempts"] + 1,
                 existing,
                 status,
                 reason,
                 retry_at,
+                kind,
+                *(usage or (None, None)),
             ),
         ).lastrowid
         self.db.executemany(
             "INSERT INTO analysis_inputs VALUES (?,?,?)",
             [
-                (key, r["record_id"], int(any(q in r["question"] for q in quotes)))
+                (
+                    key,
+                    r["record_id"],
+                    int(kind == "habit" or any(q in r["question"] for q in quotes)),
+                )
                 for r in batch
             ],
         )
@@ -106,7 +122,7 @@ class AnalysisLog:
             (LIMIT,),
         )
 
-    def summary(self, limit=LIMIT):
+    def _items(self, limit, since=0):
         rows = self.db.execute(
             """SELECT r.*,
                 (SELECT count(*) FROM analysis_inputs WHERE run_id=r.id) AS turns,
@@ -116,11 +132,42 @@ class AnalysisLog:
                 (SELECT count(*) FROM analysis_changes WHERE run_id=r.id AND kind='added') AS added,
                 (SELECT count(*) FROM analysis_changes WHERE run_id=r.id AND kind='updated') AS updated,
                 (SELECT count(*) FROM analysis_changes WHERE run_id=r.id AND kind='evicted') AS evicted
-               FROM analysis_runs r ORDER BY id DESC LIMIT ?""",
-            (limit,),
+               FROM analysis_runs r WHERE r.created>=? ORDER BY id DESC LIMIT ?""",
+            (since, limit),
         )
+        return [dict(r) for r in rows]
+
+    def stats(self, since=0):
+        # Local habit reviews make no model call and must not dilute failure rates.
+        items = self._items(LIMIT, since)
+        calls = [r for r in items if r["kind"] == "model"]
+        done = [r for r in calls if r["status"] == "done"]
+        reported = [r for r in calls if r["input_tokens"] is not None]
         return {
-            "items": [dict(r) for r in rows],
+            "attempts": len(calls),
+            "done": len(done),
+            "changes": sum(bool(r["added"] or r["updated"]) for r in done),
+            "retries": sum(r["status"] == "retry" for r in calls),
+            "failed": sum(r["status"] == "failed" for r in calls),
+            "discarded": sum(r["status"] == "discarded" for r in calls),
+            **{
+                k: sum(r[k] for r in done)
+                for k in ("turns", "uncited", "added", "updated", "evicted")
+            },
+            "reported": len(reported),
+            "input_tokens": (
+                sum(r["input_tokens"] for r in reported) if reported else None
+            ),
+            "output_tokens": (
+                sum(r["output_tokens"] for r in reported) if reported else None
+            ),
+            "habits": len(items) - len(calls),
+        }
+
+    def summary(self, limit=LIMIT):
+        return {
+            "items": self._items(limit),
+            "stats": self.stats(),
             "count": self.db.execute("SELECT count(*) FROM analysis_runs").fetchone()[
                 0
             ],

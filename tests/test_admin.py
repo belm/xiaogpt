@@ -102,6 +102,58 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status, code, await r.text())
         return await r.json()
 
+    async def test_metrics_backup_and_fallback_permissions(self):
+        for path in ("metrics?days=7", "backup"):
+            r = await self.client.get("/api/" + path, headers=self.headers)
+            self.assertEqual(r.status, 200)
+            self.assertNotIn("secret-", await r.text())
+            self.assertNotIn("one.example", await r.text())
+        backup = await r.json()
+        self.assertNotIn("failovers", str(backup))
+        bad = await self.client.get("/api/metrics?days=8", headers=self.headers)
+        self.assertEqual(bad.status, 400)
+        self.assertIsNone(self.cfg.fallback(self.cfg.for_profile("main")))
+        grant = dict(
+            action="fallback",
+            id="main",
+            revision=self.cfg.revision,
+            target="SECOND_KEY",
+        )
+        await self.post("save", grant, 400)
+        await self.post(
+            "save", {**grant, "target": "main", "password": "test-only login"}, 400
+        )
+        result = await self.post("save", {**grant, "password": "test-only login"})
+        self.assertEqual(result["settings"]["profiles"][0]["fallback"], "SECOND_KEY")
+        self.assertNotIn("test-only login", self.path.read_text())
+        source = self.cfg.for_profile("main")
+        self.assertEqual(self.cfg.fallback(source).model, "openai:second")
+        self.assertIsNone(self.cfg.fallback(self.cfg.for_profile("SECOND_KEY")))
+        profile = self.cfg.public()["profiles"][1]
+        for model in ["third", "second"]:
+            await self.post(
+                "save",
+                {
+                    **profile,
+                    "action": "profile",
+                    "model": model,
+                    "revision": self.cfg.revision,
+                },
+            )
+            self.assertIsNone(self.cfg.fallback(source))
+        backup["speaker"]["ai_volume"] = 42
+        preview = await self.post("backup", {"backup": backup})
+        change = dict(
+            action="restore",
+            backup=backup,
+            token=preview["token"],
+            revision=self.cfg.revision,
+        )
+        await self.post("save", change, 400)
+        self.assertIsNone(self.cfg.public()["ai_volume"])
+        result = await self.post("save", {**change, "password": "test-only login"})
+        self.assertEqual(result["settings"]["ai_volume"], 42)
+
     async def test_loopback_and_redaction(self):
         for path in [
             "/",

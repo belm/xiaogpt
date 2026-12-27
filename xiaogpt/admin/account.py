@@ -7,6 +7,7 @@ import re
 import secrets
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 from aiohttp import web
@@ -189,7 +190,7 @@ def reset():
     except Invalid as exc:
         raise SystemExit(str(exc)) from None
     salt = secrets.token_bytes(16)
-    with sqlite3.connect(path.as_uri() + "?mode=rw", uri=True) as db:
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True)) as db, db:
         db.execute(
             "INSERT OR REPLACE INTO administrator VALUES (1,?,?,?)",
             (name, salt, derive(password, salt)),

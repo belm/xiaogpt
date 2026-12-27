@@ -7,6 +7,8 @@ from pathlib import Path
 
 from .learning import eligible
 from .memory import SharedMemory
+from .metrics import Metrics
+from .privacy import Privacy
 
 
 class Store:
@@ -29,7 +31,19 @@ class Store:
             CREATE TABLE IF NOT EXISTS state (name TEXT PRIMARY KEY, value INTEGER);
         """)
         self.days = 30
+        if "fallback_from" not in {
+            r["name"] for r in self.db.execute("PRAGMA table_info(conversations)")
+        }:
+            self.db.execute(
+                "ALTER TABLE conversations ADD COLUMN fallback_from TEXT NOT NULL DEFAULT ''"
+            )
+        self.metrics = Metrics(self)
         self.memory = SharedMemory(self.db)
+        self.privacy = Privacy(self)
+
+    @property
+    def private(self):
+        return self.privacy.enabled
 
     @property
     def paused(self):
@@ -43,6 +57,7 @@ class Store:
         )
 
     def expire(self):
+        self.metrics.expire()
         # Disabling recording does not implicitly delete existing conversations.
         if self.days > 0:
             self.db.execute(
@@ -51,6 +66,7 @@ class Store:
             )
         else:
             self.db.execute("DELETE FROM memory_queue")
+            self.memory.clear_habits()
 
     def event(self, message, level="info"):
         self.db.execute(
@@ -67,13 +83,24 @@ class Store:
             for row in self.db.execute("SELECT * FROM events ORDER BY id DESC LIMIT 80")
         ]
 
-    def record(self, source, config, question, answer, elapsed, ok, *, learn=False):
-        if self.days == 0:
+    def record(
+        self,
+        source,
+        config,
+        question,
+        answer,
+        elapsed,
+        ok,
+        *,
+        learn=False,
+        fallback_from="",
+    ):
+        if self.days == 0 or self.private:
             return
         with self.db:
             self.db.execute("BEGIN")
             key = self.db.execute(
-                "INSERT INTO conversations (created,source,assistant,model,question,answer,elapsed,ok) VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO conversations (created,source,assistant,model,question,answer,elapsed,ok,fallback_from) VALUES (?,?,?,?,?,?,?,?,?)",
                 (
                     time.time(),
                     source,
@@ -83,10 +110,12 @@ class Store:
                     answer,
                     elapsed,
                     int(ok),
+                    fallback_from,
                 ),
             ).lastrowid
             if (
                 learn
+                and not fallback_from
                 and ok
                 and self.memory.automatic
                 and self.memory.active(config)
@@ -116,7 +145,10 @@ class Store:
             params.append(before)
         clause = " WHERE " + " AND ".join(where) if where else ""
         rows = self.db.execute(
-            "SELECT * FROM conversations" + clause + " ORDER BY id DESC LIMIT ?",
+            "SELECT c.*, t.status, t.poll_ms, t.first_token_ms, t.first_sentence_ms, t.total_ms "
+            "FROM conversations c LEFT JOIN voice_timings t ON t.record_id=c.id"
+            + clause
+            + " ORDER BY id DESC LIMIT ?",
             params + [limit + 1],
         ).fetchall()
         return {"items": [dict(r) for r in rows[:limit]], "more": len(rows) > limit}

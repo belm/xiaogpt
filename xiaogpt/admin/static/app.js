@@ -1,9 +1,14 @@
 import {icon as i,logo} from "./icons.js";
 import {wave} from "./wave.js";
+import {notebook,habitPanel,noteFields,analysisStats,analysisUsage} from "./memory_plus.js";
+import {voiceFields,voiceValues} from "./voice.js";
+import {backupPanel,backupAction,restoreSettings} from "./backup.js";
+import {insightsPage,loadInsights,voiceDetails} from "./insights.js";
+export {$,i,logo,esc,act,tool,options,date,state,api,refresh,accept,pop,toast,title,patch,input,saveButton,page,dialog,busy,fail,empty,changeMemory,toggle,seconds,memoryData,loadMemory};
 const $=s=>document.querySelector(s);
 const view=$("#view"), dialog=$("#dialog");
 const esc=value=>String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
-const pages={home:["grid","运行概览"],history:["chat","对话记录"],memory:["memory","共享记忆"],models:["bot","语音助手"],events:["pulse","运行日志"],settings:["settings","服务设置"]};
+const pages={home:["grid","运行概览"],insights:["chart","数据看板"],history:["chat","对话记录"],memory:["memory","共享记忆"],models:["bot","语音助手"],events:["pulse","运行日志"],settings:["settings","服务设置"]};
 const phase={running:"监听中",paused:"已暂停",unstable:"连接不稳",retrying:"正在重试",connecting:"连接中",offline:"服务离线"};
 const sources={web:"后台",voice:"语音"};
 const act=(name,label,ic,cls="",data="")=>`<button type="button" class="btn ${cls}" data-act="${name}" ${data}>${ic?i(ic,16):""}${label}</button>`;
@@ -51,13 +56,13 @@ async function api(path,body){
 function shell(){
   const nav=key=>`<a href="#${key}" class="nav-link ${page()===key?"selected":""}" ${page()===key?'aria-current="page"':""}>${i(pages[key][0],19)}${pages[key][1]}</a>`;
   $("#sidebar").innerHTML=`<a class="brand" href="#home"><img src="/mark.svg" alt="">XiaoGPT</a>
-    <nav><div class="caption">工作空间</div>${nav("home")}${nav("history")}${nav("memory")}${nav("models")}
+    <nav><div class="caption">工作空间</div>${nav("home")}${nav("insights")}${nav("history")}${nav("memory")}${nav("models")}
     <div class="caption">系统管理</div>${nav("events")}${nav("settings")}</nav>
     <div class="side-end"><button data-act="help" class="nav-link">${i("help",19)}使用帮助</button>
     <button data-act="account" class="nav-link">${i("lock",19)}账号与退出</button>
     <div class="host"><span class="hosticon">${i("laptop",20)}</span><div><b>本地服务</b><small>${esc(location.host)}</small></div></div></div>`;
   $("#bar").innerHTML=`${tool("nav","切换侧边栏","menu")}<span class="divider"></span><span class="crumb">控制台</span>${i("right",14)}<b>${pages[page()][1]}</b>
-    <div class="spacer"></div><span id="online"></span><span class="divider"></span>${tool("reload","刷新数据","refresh") }${tool("theme",dark()?"浅色模式":"深色模式",dark()?"sun":"moon")}`;
+    <div class="spacer"></div><span id="privacy"></span><span id="online"></span><span class="divider"></span>${tool("reload","刷新数据","refresh") }${tool("theme",dark()?"浅色模式":"深色模式",dark()?"sun":"moon")}`;
   document.title=pages[page()][1]+" · XiaoGPT";
   online();
 }
@@ -88,6 +93,7 @@ function patch(selector,html){
   if(node&&node._html!==html){node.innerHTML=html;node._html=html;}
 }
 function renderStatus(){
+  patch("#privacy",state.private?act("privacy","隐私中","lock","subtle"):tool("privacy","开启隐私模式","lock"));
   const status=offline?"offline":state.state;
   const paused=state.paused;
   const badge=`<span class="badge ${status}"><span class="dot"></span>${phase[status]}</span>`;
@@ -113,7 +119,7 @@ function row(r){
   return `<button class="record" data-act="record" data-id="${r.id}">
     <span class="record-icon ${r.source}">${i(r.source==="voice"?"mic":"keyboard",18)}</span>
     <span class="record-inner"><span class="row"><b>${esc(r.question)}</b><time>${date(r.created)}</time></span>
-    <span class="preview"><span class="by ${r.ok?"":"danger"}">${esc(r.assistant)}</span><span>${esc(r.answer)}</span></span></span></button>`;
+    <span class="preview"><span class="by ${r.ok?"":"danger"}">${r.fallback_from?"备用 · ":""}${esc(r.assistant)}</span><span>${esc(r.answer)}</span></span></span></button>`;
 }
 function historyView(){
   const names=Object.fromEntries(state.settings.profiles.map(p=>[p.name,p.name]));
@@ -163,7 +169,7 @@ async function analysisList(){
   analysisIndex=log;
   pop("记忆分析日志",`<div class="analysis-list">
     <small>本机保留最近 ${log.limit} 次分析。删除对话或记录到期会一并清除关联批次。</small>
-    ${analysisRows(log)}</div>${log.items.length?`<div class="dialog-actions">
+    ${analysisStats(log)}${analysisRows(log)}</div>${log.items.length?`<div class="dialog-actions">
       <small>共 ${log.count} 次</small><div class="spacer"></div>${act("clear-analysis","清空分析日志","trash","danger",`data-id="${log.items[0].id}"`)}</div>`:""}`);
   dialog.scrollTop=0;
 }
@@ -189,9 +195,9 @@ async function analysisDetail(id){
     <div class="row wrap"><b class="${done?"good":"danger"}">${analysisResult(r)}</b><time>${date(r.created,true)}</time></div>
     <div class="row">${logo(r.model)}<div class="grow"><b>${esc(r.model)}</b><small>第 ${r.attempt} 次尝试 · 用时 ${seconds(r.elapsed)} 秒</small></div></div>
     <div class="analysis-stats"><span>${done?"分析":"本批"} ${r.turns} 轮</span><span>${done?"参考":"已有"} ${r.existing} 条记忆</span>${done?`<span>${r.uncited} 轮未引用</span>`:""}</div>
-    ${result}
+    ${analysisUsage(r)}${result}
     <details><summary>本批用户发言（${r.turns} 轮）</summary>
-      ${done?"<small>按写入记忆时引用的原文片段匹配。同一片段出现在多轮时，每轮都会标为「引用匹配」。</small>":""}
+      ${done&&r.kind!=="habit"?"<small>按写入或印证记忆时引用的原文片段匹配。同一片段出现在多轮时，每轮都会标为「引用匹配」。</small>":""}
       ${info.inputs.map(t=>`<div class="analysis-source">
         <div class="row wrap"><b>${esc(t.assistant)}</b><span>${sources[t.source]}</span><time>${date(t.created,true)}</time>
         ${done?`<span class="${t.cited?"good":""}">${t.cited?"引用匹配":"未引用"}</span>`:""}</div>
@@ -208,16 +214,11 @@ async function loadMemory(){
   const people=state.settings.profiles.filter(p=>members.includes(p.id));
   const analyzer=state.settings.memory_model;
   const example=people[0]?.keyword.replaceAll(" ","")||"小弟";
-  const learning=automatic&&people.length&&state.settings.days;
-  const status=!automatic?"自动整理已关闭":!people.length?"等待选择助手":!state.settings.days?"已暂停 · 对话记录已关闭":pending?`待整理 ${pending} 轮`:"自动整理已开启";
-  const hint=learning?"照常聊天就好。停聊 15 分钟、累计 5 轮或等待 30 分钟后，助手会对照已有记忆整理新发言。手动保存的内容始终保留。":
+  const learning=!state.private&&automatic&&people.length&&state.settings.days;
+  const status=state.private?"隐私中 · 自动整理暂停":!automatic?"自动整理已关闭":!people.length?"等待选择助手":!state.settings.days?"已暂停 · 对话记录已关闭":pending?`待整理 ${pending} 轮`:"自动整理已开启";
+  const hint=learning?"照常聊天就好。停聊 15 分钟、累计 5 轮或等待 30 分钟后，助手会对照已有记忆整理新发言。手动保存的记忆受保护，可设置有效期。":
     people.length?`说「小爱同学，${esc(example)}，记住我喜欢清淡的菜」可以立即保存偏好。`:"可先添加记忆，选中助手后生效。";
   const count=items.reduce((n,item)=>n+Array.from(item.text).length,0);
-  const authors={voice:"语音添加",web:"对话添加",manual:"手动添加",auto:"自动提炼"};
-  const notes=items.map(r=>`<article class="note">
-    <div class="grow"><p>${esc(r.text)}</p><small>${authors[r.source]} · ${date(r.updated,true)}</small></div>
-    ${tool("edit-note","编辑记忆","edit",`data-id="${r.id}"`)}${tool("delete-note","删除记忆","trash",`data-id="${r.id}"`)}
-  </article>`).join("");
   const channel=source=>{
     const rows=recent[source];
     return `<section class="channel"><div class="row">
@@ -231,7 +232,7 @@ async function loadMemory(){
   patch("#memory-page",`<section class="panel inset sharing">
     <div class="row wrap"><h2>共享助手</h2><span class="tag">${i(pending?"clock":"spark",15)}${status}</span><div class="spacer"></div>${act("sharing","共享设置","settings")}</div>
     <div class="row wrap">${people.map(p=>`<span class="person">${logo(p.model)}${esc(p.name)}</span>`).join("")||"<small>尚未开启，请先选择共享记忆的助手。</small>"}</div>
-    <p>每次提问时，当前助手的模型接口会收到全部长期记忆${rounds?"和同一入口的最近 "+rounds+" 轮对话":""}。请勿保存敏感信息。</p>
+    <p>正常提问时，当前助手的模型接口会收到按需选取的长期记忆${rounds?"和同一入口的最近 "+rounds+" 轮对话":""}。请勿保存敏感信息。</p>
     <div class="analyzer">
       <div class="row"><h2>记忆分析模型</h2><div class="spacer"></div>${act("analyzer","配置模型","edit")}</div>
       <div class="row">${analyzer?`${logo(analyzer.model)}<div class="grow"><b>${esc(analyzer.model)}</b>
@@ -243,11 +244,12 @@ async function loadMemory(){
     <section class="panel notes"><div class="panel-title wrap"><h2>长期记忆 <small class="count">${items.length} / ${limits.count}</small></h2>
     <small>${count} / ${limits.total} 字</small></div>
     <div class="hint">${i("bulb",17)}<span>${hint}</span></div>
-    ${notes||empty("还没有长期记忆",learning?"从新对话中提炼的习惯和偏好会显示在这里":"可以先记下称呼、习惯或偏好")}
+    ${notebook(data,learning)}
     </section><div class="memory-side"><section class="panel contexts"><div class="panel-title"><h2>最近上下文</h2></div>
       <p>两位助手可在同一入口接着聊。语音和文字分开，闲置 30 分钟后清空。</p>
       ${channel("voice")}${channel("web")}
     </section>
+    ${habitPanel(data,learning)}
     <section class="panel analysis-panel"><div class="panel-title"><h2>记忆分析日志</h2>
       <button class="row" data-act="analysis">查看全部 ${i("arrow",15)}</button></div>
       ${analysisRows(data.analysis)}
@@ -259,7 +261,7 @@ function editNote(item,fromRecord=false){
     <input type="hidden" name="revision" value="${esc(revision)}">
     ${item?.id?`<input type="hidden" name="id" value="${item.id}">`:""}
     <div class="form-body"><label class="field">记忆内容<textarea name="text" maxlength="200" rows="4" required placeholder="例如，我喜欢简短的回答，先说结论。">${esc(item?.text)}</textarea></label>
-    <small>每条最多 200 字。保存后，参与共享的助手会将这条内容发给各自的模型接口。${item?.id?"修改后将保护这条记忆，并清空近期上下文。":""}</small></div>
+    ${noteFields(item)}<small>每条最多 200 字。回答相关问题时，参与共享的助手可将这条内容发给自己的模型接口。${item?.id?"修改后将保护这条记忆，并清空近期上下文。":""}</small></div>
     <div class="dialog-actions"><div class="spacer"></div>${saveButton("保存记忆")}</div></form>`);
   $("#note textarea").focus();
 }
@@ -276,7 +278,7 @@ function sharingOptions(){
     <label class="field">每个入口共享的最近对话<select name="rounds">${options({0:"仅共享长期记忆",3:"最近 3 轮",5:"最近 5 轮",10:"最近 10 轮"},m.rounds)}</select></label>
     <small>保存设置会清空最近上下文，保留长期记忆和历史记录。</small>
     ${toggle("automatic","自动整理长期记忆",`共享助手收到的新发言和已有记忆${target}，可能产生额外费用。需开启对话记录。关闭将取消待整理任务。`,m.automatic)}
-    <small>自动提炼的内容可更新，空间不足时优先淘汰最早的自动记忆。手动保存或编辑的内容受保护。</small></div>
+    <small>自动提炼的内容可更新，空间不足时优先淘汰临期或依据较少的旧自动记忆。手动保存或编辑的内容受保护。</small></div>
     <div class="dialog-actions"><div class="spacer"></div>${saveButton("保存共享设置")}</div></form>`);
 }
 function previewContext(source){
@@ -301,8 +303,26 @@ function models(){
     <dl><dt>触发词</dt><dd><span class="tag">${i("sound",14)}${esc(p.keyword)}</span></dd>
     <dt>匹配方式</dt><dd>${p.uses_pinyin?"同音匹配 · 忽略声调":"精确匹配"}${p.keyword_aliases.length?" · "+p.keyword_aliases.length+" 个别名":""}</dd>
     <dt>接口地址</dt><dd>${esc(p.base)}</dd><dt>接口格式</dt><dd>${p.format==="chat"?"Chat Completions":"Responses"}</dd>
-    <dt>API 密钥</dt><dd class="row ${p.has_key?"good":"danger"}">${i("lock",14)}${p.has_key?"已保存到钥匙串":"需要设置"}</dd></dl>
+    <dt>API 密钥</dt><dd class="row ${p.has_key?"good":"danger"}">${i("lock",14)}${p.has_key?"已保存到钥匙串":"需要设置"}</dd>
+    <dt>故障转移</dt><dd class="row">${p.fallback?"备用 · "+esc(model(p.fallback)?.name):"关闭"}<div class="spacer"></div>
+      <button type="button" data-act="fallback" class="good" data-id="${esc(p.id)}">设置</button></dd></dl>
     <div class="profile-actions">${act("test","测试连接","pulse","",`data-id="${esc(p.id)}"`)}${act("new","发起对话","chat","subtle",`data-id="${esc(p.id)}"`)}</div></article>`).join("")}</div>`;
+}
+function fallback(p){
+  const others=state.settings.profiles.filter(r=>r.id!==p.id&&r.has_key);
+  const targets=Object.fromEntries(others.map(r=>[r.id,r.name+" · "+r.model]));
+  pop("故障转移",`<form id="fallback" method="post"><div class="form-body">
+    <input type="hidden" name="id" value="${esc(p.id)}"><input type="hidden" name="revision" value="${state.settings.revision}">
+    <label class="field">${esc(p.name)} 的备用助手<select name="target">${options({"":"关闭",...targets},p.fallback)}</select></label>
+    <p id="destination" class="example"></p>
+    <small>主模型请求失败、返回空回答或 25 秒未返回文字时，会将本轮问题另发给所选接口一次。两次请求都可能产生费用。</small>
+    <small>备用请求不附带历史和长期记忆。已开始回答、私密提问和记忆分析不会转发。更换任一模型、地址或格式后需重新授权。</small>
+    ${input("password","当前管理员密码","","required type=password autocomplete=current-password")}
+    </div><div class="dialog-actions">${act("close","取消")}<div class="spacer"></div>${saveButton("确认设置")}</div></form>`);
+  const target=$("#fallback select");
+  const describe=()=>{$("#destination").textContent=target.value?"允许发送至 "+model(target.value).base:
+    (others.length?"故障时不转发给其他助手":"请先配置另一位有可用密钥的助手。");};
+  target.onchange=describe;describe();
 }
 async function recognize(form){
   const query=form.elements.query.value, out=form.querySelector("output");
@@ -349,9 +369,10 @@ function settings(){
     ${toggle("mute_xiaoai","打断小爱原生回答","只在匹配助手触发词时暂停小爱的回答。")}
     ${toggle("stream","流式回答","模型生成完整句子后逐句播报。")}
     ${toggle("use_command","使用 MIoT 指令播报","关闭时使用小米原生语音接口，建议 OH2P 保持关闭。")}
+    ${voiceFields(s)}
     <div class="setting retention"><label for="days"><b>对话记录保留时间</b><small>缩短期限会删除更早的记录。关闭记录会暂停自动整理并取消待整理任务，保留已有记录。</small></label>
     <select id="days" name="days">${options({0:"不再记录",7:"7 天",30:"30 天",90:"90 天",365:"365 天"},s.days)}</select></div>
-    <div class="form-end"><span class="muted">只改音量会从下次提问生效。修改其他设置会重新连接音箱并清空临时上下文。</span>${saveButton("保存设置")}</div></form>`;
+    <div class="form-end"><span class="muted">只改音量会从下次提问生效。修改其他设置会重新连接音箱并清空临时上下文。</span>${saveButton("保存设置")}</div></form>${backupPanel()}`;
 }
 function render(force=false){
   if(!state)return;
@@ -360,9 +381,10 @@ function render(force=false){
   if(changed||force||(lastConfig!==cfg&&key!=="settings")){
     if(changed){scrollTo(0,0);if(dialog.open)dialog.close();}
     shell();active=key;lastConfig=cfg;
-    view.innerHTML=({home:overview,history:historyView,memory:memoryPage,models,events:()=>title()+`<section id="events" class="panel"></section>`,settings})[key]();
+    view.innerHTML=({home:overview,insights:insightsPage,history:historyView,memory:memoryPage,models,events:()=>title()+`<section id="events" class="panel"></section>`,settings})[key]();
     wave();
     if(key==="history") history().catch(fail);
+    if(key==="insights") loadInsights().catch(fail);
     if(key==="events") events().catch(fail);
     if(key==="memory") loadMemory().catch(fail);
   }
@@ -380,6 +402,7 @@ async function refresh(manual=false){
     const changed=state?.recent[0]?.id!==data.recent[0]?.id;
     accept(data);
     if(page()==="events")await events();
+    if(page()==="insights")await loadInsights(manual||changed);
     if(page()==="memory"&&!dialog.open)await loadMemory();
     if(page()==="history"&&(manual||changed&&!historyDepth))await history();
     if(manual)toast("已更新");
@@ -473,6 +496,8 @@ function record(id){
   if(!msg)return;
   pop("对话详情",`<div class="form-body transcript">
     <div class="row muted wrap">${i(msg.source==="voice"?"mic":"keyboard",16)}${sources[msg.source]} · ${date(msg.created,true)} · ${seconds(msg.elapsed)} 秒</div>
+    ${msg.fallback_from?`<small>${esc(msg.fallback_from)} 无法回答，已转至备用助手 ${esc(msg.assistant)}</small>`:""}
+    ${voiceDetails(msg)}
     <div class="bubble self">${esc(msg.question)}</div>
     <div class="row">${logo(msg.model)}<div class="grow"><b>${esc(msg.assistant)}</b><small>${esc(msg.model)}</small></div></div>
     <div class="bubble ${msg.ok?"":"danger"}" id="answer">${esc(msg.answer)}</div>
@@ -507,7 +532,7 @@ function resetChat(){
   const p=model($("#select-model").value);
   $("#messages").dataset.pid=p.id;
   $("#messages").innerHTML=`<div class="greeting">${logo(p.model)}<b>和${esc(p.name)}对话</b><small>直接输入问题，无需触发词</small></div>`;
-  $("#chat small").textContent=state.sharing.members.includes(p.id)?"使用共享记忆 · 仅文字回答":"仅在后台回答，音箱不播报";
+  $("#chat small").textContent=state.private?"隐私模式 · 本机不保存":state.sharing.members.includes(p.id)?"使用共享记忆 · 仅文字回答":"仅在后台回答，音箱不播报";
   $("#chat textarea").focus();
 }
 function switchChat(){
@@ -530,6 +555,7 @@ async function chat(form){
   input.value="";pick.disabled=true;form.dataset.busy="1";
   try{
     const data=await api("chat",{id:p.id,question,reset});
+    if(data.fallback)reply.previousElementSibling.querySelector("b").textContent="备用助手 · "+data.fallback;
     reply.textContent=data.answer;
   }catch(err){
     reply.classList.add("danger");reply.textContent=err.message;
@@ -555,13 +581,13 @@ async function account(){
 function help(){
   const p=state?.settings.profiles||[];
   pop("使用帮助",`<div class="form-body guide">
-    <h3>如何唤醒助手</h3><p>先用「小爱同学」唤醒音箱，再说助手的触发词和问题。每轮提问都需要触发词。</p>
+    <h3>如何唤醒助手</h3><p>先用「小爱同学」唤醒音箱，再说助手的触发词和问题。开启连续追问后，可以在设定时间内继续问上一位助手。</p>
     ${p.map(m=>`<p class="example">小爱同学，${esc(m.keyword.replaceAll(" ",""))}，请介绍一下自己。</p>`).join("")}
     <h3>小爱听错了字怎么办</h3><p>在「语音助手」页测试小爱识别出的文字。自动模式对连续说两遍、每遍至少两个汉字的触发词启用同音匹配。触发词可以连读，也可以停顿。其他读音可另加别名。</p>
     <h3>如何调整回答音量</h3><p>在「服务设置」里将「AI 回答音量」改为「自定义」，调节后保存。所有助手共用该设置，播完会恢复原音量。设为 0% 时仍会生成回答，但不会播报 AI 提示和回答。</p>
     <h3>如何管理服务</h3><p>Mac 登录后，XiaoGPT 会在后台启动。关闭网页不会停止监听。暂停状态会保留，要再次接收语音请点「恢复监听」。小米登录失效时，在项目目录运行「重新登录小米.command」。</p>
     <h3>如何让助手记住偏好</h3><p>在「共享设置」里选择助手并开启自动整理。助手会从新增对话中提炼长期偏好，结合已有记忆去重、更新。说「记住我喜欢清淡的菜」可以立即保存。说「清空上下文」可换话题。</p>
-    <h3>记录与隐私</h3><p>共享助手会将长期记忆和同一入口的最近几轮对话发给自己的模型接口。可在「共享记忆」中配置独立的记忆分析模型，统一整理各助手收到的新发言和已有记忆。删除对话会取消该轮待整理任务，已保存的长期记忆需单独删除。</p></div>`);
+    <h3>记录与隐私</h3><p>共享助手会将按需选取的长期记忆和同一入口的最近几轮对话发给自己的模型接口。可在「共享记忆」中配置独立的记忆分析模型，统一整理各助手收到的新发言和已有记忆。删除对话会取消该轮待整理任务，已保存的长期记忆需单独删除。</p><p>说「这句别记」再加上问题，本机不会记录这一轮。说「开启隐私模式」可同时暂停两个入口的记录、记忆和提醒。提问仍会发送给当前模型。</p></div>`);
 }
 function busy(el,yes){
   if(!el)return;
@@ -577,7 +603,9 @@ async function save(data){
 }
 async function action(btn){
   const {act:name,id}=btn.dataset;
+  if(name.startsWith("backup-"))return await backupAction(btn);
   switch(name){
+    case "fallback":fallback(model(id));break;
     case "nav":
       if(innerWidth<=850)document.body.classList.toggle("menu-open");
       else document.body.classList.toggle("fold");
@@ -587,6 +615,13 @@ async function action(btn){
       localStorage.setItem("xiaogpt-theme",document.documentElement.dataset.theme);
       shell();break;
     case "help":help();break;
+    case "privacy":{
+      const enable=!state.private;
+      if(!confirm(enable?"开启隐私模式？音箱和网页均暂停记录、共享记忆与提醒。当前提问仍会交给所选模型回答。":"关闭隐私模式？恢复原有的记录、记忆和提醒设置。"))break;
+      const result=await api("control",{action:enable?"privacy_on":"privacy_off"});
+      refreshSeq++;accept(result);
+      toast(enable?"隐私模式已开启":"已关闭隐私模式");break;
+    }
     case "account":await account();break;
     case "logout":
       await api("auth",{action:"logout"});
@@ -670,8 +705,10 @@ document.addEventListener("submit",async e=>{
   busy(btn,true);
   try{
     if(kind==="chat")return await chat(f);
+    if(kind==="backup-restore")return await restoreSettings(f);
     if(kind==="recognize")return await recognize(f);
     const data=Object.fromEntries(new FormData(f));
+    if(kind==="fallback")f.elements.password.value="";
     if(kind==="account"){
       if(data.password!==data.confirm)throw new Error("两次密码不一致");
       await api("auth",{action:"change",username:data.username.trim(),password:data.password,current:data.current});
@@ -690,6 +727,7 @@ document.addEventListener("submit",async e=>{
     if(kind==="settings"){
       f.querySelectorAll("input[type=checkbox]").forEach(el=>data[el.name]=el.checked);
       data.ai_volume=$("#volume-mode").value==="follow"?null:f.elements.ai_volume.valueAsNumber;
+      Object.assign(data,voiceValues(f));
       data.days=Number(data.days);
       if(data.days>0&&(!state.settings.days||data.days<state.settings.days)&&!confirm("较早的本地对话将按新期限删除，确定继续？"))return;
     }

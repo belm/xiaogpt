@@ -3,14 +3,17 @@
 import asyncio
 import logging
 import time
-from contextlib import contextmanager
+from contextlib import aclosing, contextmanager
 from functools import partial
 from pathlib import Path
 
 from xiaogpt.bot import Chatbot
+from xiaogpt.utils import split_sentences
 from xiaogpt.xiaogpt import MiGPT
+from .fallback import Reply
 from .learning import Learner, extract
-from .memory import command
+from .memory import CREDENTIAL, command
+from .privacy import confidential, local
 from .settings import Invalid, Settings
 from .store import Store
 
@@ -18,23 +21,39 @@ logger = logging.getLogger(__name__)
 
 
 class RecordedBot(Chatbot):
-    def __init__(self, config, *, store, source):
+    def __init__(self, config, *, store, source, settings=None, interrupted=None):
         super().__init__(config)
         self.store = store
         self.source = source
+        self.settings = settings
+        self.interrupted = interrupted
+        self.answered_by = None
         self.memory = store.memory
+        self.privacy = store.privacy
+        self.epoch = self.privacy.generation
+        self.isolated = False
+        self.allow_followup = True
+        self.voice_record_id = None
 
     def is_local_command(self, query):
-        return self.memory.active(self.config) and command(query) is not None
+        return local(query) or (
+            self.memory.active(self.config) and command(query) is not None
+        )
 
     def _messages(self, query):
-        if self.memory.active(self.config):
+        if not self.isolated and self.memory.active(self.config):
             return self.memory.messages(self.config, self.source, query)
         return super()._messages(query)
 
     @contextmanager
     def measure(self, query):
         shared = self.memory.active(self.config)
+        epoch = self.privacy.generation
+        self.isolated = self.store.private or confidential(query)
+        if self.isolated or epoch != self.epoch:
+            self.history.clear()
+        self.epoch = epoch
+        self.voice_record_id = None
         if shared:
             self.history.clear()
             self.memory.recent(self.source)
@@ -43,12 +62,14 @@ class RecordedBot(Chatbot):
         start = time.monotonic()
         answer = ""
         ok = False
+        reply = Reply(self, query)
         try:
-            yield
+            yield reply
             answer = self.history[-1].text if self.history else ""
             if not answer:
                 raise Invalid("模型返回了空回答")
             ok = True
+            self.answered_by = reply.config
         except (asyncio.CancelledError, GeneratorExit):
             answer = "已中断"
             raise
@@ -56,41 +77,66 @@ class RecordedBot(Chatbot):
             elapsed = round((time.monotonic() - start) * 1000)
             # A reset or permission change during streaming wins.
             current = shared and generation == self.memory.generation[self.source]
-            try:
-                record_id = self.store.record(
-                    self.source,
-                    self.config,
-                    query,
-                    answer or "模型请求失败",
-                    elapsed,
-                    ok,
-                    learn=current and destination == self.memory.destination,
-                )
-            except Exception as exc:
-                logger.error("Failed to save history (%s)", type(exc).__name__)
-                record_id = None
-            if shared:
+            if (
+                self.isolated
+                or epoch != self.privacy.generation
+                or CREDENTIAL.search(answer)
+            ):
+                self.allow_followup = False
                 self.history.clear()
-                if ok and current:
-                    self.memory.append(
-                        self.source, self.config, query, answer, record_id
+                self.privacy.recorded(self.source, None)
+            else:
+                try:
+                    record_id = self.store.record(
+                        self.source,
+                        reply.config,
+                        query,
+                        answer or "模型请求失败",
+                        elapsed,
+                        ok,
+                        learn=current
+                        and not reply.fallback_from
+                        and destination == self.memory.destination,
+                        fallback_from=reply.fallback_from,
                     )
+                except Exception as exc:
+                    logger.error("Failed to save history (%s)", type(exc).__name__)
+                    record_id = None
+                self.privacy.recorded(self.source, record_id)
+                if self.source == "voice":
+                    self.voice_record_id = record_id
+                if shared:
+                    self.history.clear()
+                    if ok and current:
+                        self.memory.append(
+                            self.source, reply.config, query, answer, record_id
+                        )
+            self.isolated = False
+
+    def handle(self, query):
+        self.answered_by = None
+        self.first_token_at = None
+        self.voice_record_id = None
+        reply = self.privacy.handle(self.config, self.source, query)
+        self.allow_followup = not (
+            self.store.private or confidential(query) or local(query)
+        )
+        return reply
 
     async def ask(self, query, **options):
-        if self.memory.active(self.config):
-            if reply := self.memory.local_answer(query, self.source):
-                return reply
-        with self.measure(query):
-            return await super().ask(query, **options)
+        if reply := self.handle(query):
+            return reply
+        with self.measure(query) as reply:
+            return "".join([part async for part in reply.run(options, streaming=False)])
 
     async def ask_stream(self, query, **options):
-        if self.memory.active(self.config):
-            if reply := self.memory.local_answer(query, self.source):
-                yield reply
-                return
-        with self.measure(query):
-            async for part in super().ask_stream(query, **options):
-                yield part
+        if reply := self.handle(query):
+            yield reply
+            return
+        with self.measure(query) as reply:
+            async with aclosing(reply.run(options, streaming=True)) as chunks:
+                async for part in split_sentences(chunks):
+                    yield part
 
 
 class Runtime:
@@ -130,6 +176,7 @@ class Runtime:
             "now": time.time(),
             "connected": self.connected_at,
             "paused": self.store.paused,
+            "private": self.store.private,
             "stats": self.store.summary(),
             "recent": self.store.history(limit=5)["items"],
             "settings": self.settings.public(),
@@ -145,9 +192,21 @@ class Runtime:
 
     async def _run_once(self):
         # A heartbeat is a successful Xiaomi conversation poll, not merely a live PID.
-        factory = partial(RecordedBot, store=self.store, source="voice")
+        def interrupted():
+            queue = getattr(self.speaker, "last_record", None)
+            return queue is not None and not queue.empty()
+
+        factory = partial(
+            RecordedBot,
+            store=self.store,
+            source="voice",
+            settings=self.settings,
+            interrupted=interrupted,
+        )
         bot = self.speaker_cls(self.settings.config(), chatbot_factory=factory)
         bot.volume_warning = partial(self.store.event, level="error")
+        bot.voice_event = self.store.metrics.voice_event
+        bot.allow_implicit = lambda: not self.store.private and not self.store.paused
         self.speaker = bot
         run = asyncio.create_task(bot.run_forever())
         started = time.time()
@@ -204,6 +263,9 @@ class Runtime:
         self.phase = "paused"
 
     async def control(self, action):
+        if action in ("privacy_on", "privacy_off"):
+            self.store.privacy.set(action == "privacy_on")
+            return
         if action not in ("resume", "pause", "restart"):
             raise Invalid("未知的控制操作")
         async with self.changing:
@@ -230,6 +292,16 @@ class Runtime:
             previous = self.settings.device_settings()
             old_volume = self.settings.raw.get("ai_volume")
             if self.settings.save(data):
+                if data["action"] == "fallback":
+                    self.store.event("已更新备用助手授权")
+                    return self.snapshot()
+                if data["action"] == "restore":
+                    self.store.memory.set_analyzer(self.settings.memory_model)
+                if (
+                    previous["wake_diagnostics"]
+                    and not self.settings.device_settings()["wake_diagnostics"]
+                ):
+                    self.store.db.execute("DELETE FROM wake_counts")
                 if data["action"] == "memory_model":
                     self.store.memory.set_analyzer(self.settings.memory_model)
                     self.store.event("已更新记忆分析模型")
@@ -253,9 +325,9 @@ class Runtime:
                 await self._stop()
                 await self._close_chats()
                 self.store.event(
-                    "已更新音箱设置"
-                    if data["action"] == "settings"
-                    else "已更新语音助手配置"
+                    {"settings": "已更新音箱设置", "restore": "已恢复配置备份"}.get(
+                        data["action"], "已更新语音助手配置"
+                    )
                 )
                 self.start()
         return self.snapshot()
@@ -269,10 +341,16 @@ class Runtime:
         self.store.db.close()
 
     async def chat(self, pid, question, reset):
+        return (await self.chat_reply(pid, question, reset))["answer"]
+
+    async def chat_reply(self, pid, question, reset):
         async with self.chat_lock:
             if pid not in self.web_bots:
                 bot = RecordedBot(
-                    self.settings.for_profile(pid), store=self.store, source="web"
+                    self.settings.for_profile(pid),
+                    store=self.store,
+                    source="web",
+                    settings=self.settings,
                 )
                 self.web_bots[pid] = bot
             bot = self.web_bots[pid]
@@ -281,7 +359,14 @@ class Runtime:
                 if self.store.memory.active(bot.config):
                     self.store.memory.clear("web")
             async with asyncio.timeout(75):
-                return await bot.ask(question, **bot.config.gpt_options)
+                answer = await bot.ask(question, **bot.config.gpt_options)
+                result = {"answer": answer}
+                target = bot.answered_by
+                if target and target.profile_id != pid:
+                    result["fallback"] = (
+                        target.assistant_name or target.model.split(":", 1)[1]
+                    )
+                return result
 
     async def test(self, data):
         config = self.settings.test_config(data)

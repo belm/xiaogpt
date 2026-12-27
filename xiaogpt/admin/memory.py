@@ -8,12 +8,13 @@ from hashlib import sha256
 
 import republic
 
+from . import habits
 from .analysis_log import AnalysisLog
 from .settings import Invalid
 
 MAX_NOTE = 200
-MAX_TOTAL = 2000
-MAX_NOTES = 30
+MAX_TOTAL = 10000
+MAX_NOTES = 120
 WINDOWS = (0, 3, 5, 10)
 IDLE_SECONDS = 30 * 60
 # Keep common credentials out of both explicit notes and cross-provider replays.
@@ -52,7 +53,8 @@ class SharedMemory:
         db.executescript("""
             CREATE TABLE IF NOT EXISTS shared_notes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                text TEXT NOT NULL UNIQUE, source TEXT NOT NULL, updated REAL NOT NULL
+                text TEXT NOT NULL UNIQUE, source TEXT NOT NULL, updated REAL NOT NULL,
+                category TEXT NOT NULL DEFAULT 'fact', expires REAL, pattern TEXT UNIQUE
             );
             CREATE TABLE IF NOT EXISTS sharing (
                 id INTEGER PRIMARY KEY CHECK(id=1),
@@ -70,6 +72,28 @@ class SharedMemory:
             db.execute(
                 "ALTER TABLE memory_queue ADD COLUMN destination TEXT NOT NULL DEFAULT ''"
             )
+        columns = {r["name"] for r in db.execute("PRAGMA table_info(shared_notes)")}
+        if "category" not in columns:
+            with db:
+                db.execute("BEGIN")
+                db.execute(
+                    "ALTER TABLE shared_notes ADD COLUMN category TEXT NOT NULL DEFAULT 'fact'"
+                )
+                db.executemany(
+                    "UPDATE shared_notes SET category=? WHERE id=?",
+                    [
+                        (habits.classify(r["text"]), r["id"])
+                        for r in db.execute("SELECT id,text FROM shared_notes")
+                    ],
+                )
+        if "expires" not in columns:
+            db.execute("ALTER TABLE shared_notes ADD COLUMN expires REAL")
+        if "pattern" not in columns:
+            db.execute("ALTER TABLE shared_notes ADD COLUMN pattern TEXT")
+            db.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS one_pattern ON shared_notes(pattern)"
+            )
+        habits.prepare(db)
         self.analysis = AnalysisLog(db)
         self.destination = ""
         row = db.execute("SELECT members,rounds FROM sharing WHERE id=1").fetchone()
@@ -90,7 +114,13 @@ class SharedMemory:
         self.db.execute(
             "DELETE FROM memory_queue WHERE destination<>?", (self.destination,)
         )
+        self.db.execute(
+            "DELETE FROM habit_hits WHERE destination<>?", (self.destination,)
+        )
         self.changed(clear=False)
+
+    def clear_habits(self):
+        self.db.execute("DELETE FROM habit_hits")
 
     def configure(self, members, rounds, automatic=None):
         if automatic is None:
@@ -103,9 +133,11 @@ class SharedMemory:
             )
             if not automatic:
                 self.db.execute("DELETE FROM memory_queue")
+                self.clear_habits()
             for pid, base in self.members.items():
                 if members.get(pid) != base:
                     self.db.execute("DELETE FROM memory_queue WHERE profile=?", (pid,))
+                    self.db.execute("DELETE FROM habit_hits WHERE profile=?", (pid,))
             self.db.execute(
                 "INSERT OR REPLACE INTO sharing VALUES (1,?,?)",
                 (json.dumps(members), rounds),
@@ -160,15 +192,55 @@ class SharedMemory:
             if any(row["id"] == record_id for row in rows):
                 self.clear(channel)
 
-    def notes(self):
-        return [
-            dict(row)
-            for row in self.db.execute(
-                "SELECT id,text,updated,source FROM shared_notes ORDER BY updated DESC,id DESC"
-            )
-        ]
+    def expire_notes(self):
+        now = time.time()
+        if self.db.execute(
+            "SELECT 1 FROM shared_notes WHERE expires<=?", (now,)
+        ).fetchone():
+            self.db.execute("DELETE FROM shared_notes WHERE expires<=?", (now,))
+            self.changed()
 
-    def save_note(self, text, source, key=None):
+    def notes(self):
+        self.expire_notes()
+        items = []
+        for row in self.db.execute("""SELECT n.*,count(c.id) AS evidence,
+                     count(DISTINCT date(c.created,'unixepoch','localtime')) AS days
+               FROM shared_notes n LEFT JOIN note_evidence e ON n.id=e.note_id
+               LEFT JOIN conversations c ON e.record_id=c.id
+               GROUP BY n.id ORDER BY n.updated DESC,n.id DESC"""):
+            item = dict(row)
+            # Confidence describes observed support, not an invented probability.
+            if row["source"] != "auto":
+                confidence = "explicit"
+            elif row["days"] > 1:
+                confidence = "repeated"
+            else:
+                confidence = "single" if row["evidence"] else "unknown"
+            items.append({**item, "confidence": confidence})
+        return items
+
+    def link_evidence(self, text, batch):
+        # Link to the original record. Removing it also removes the evidence.
+        self.db.executemany(
+            """INSERT OR IGNORE INTO note_evidence(note_id,record_id)
+               SELECT id,? FROM shared_notes WHERE text=? AND source='auto'""",
+            [(r["record_id"], text) for r in batch],
+        )
+
+    def evidence(self, key):
+        if type(key) is not int or not any(n["id"] == key for n in self.notes()):
+            raise Invalid("记忆已更新，请刷新后查看")
+        rows = self.db.execute(
+            """SELECT c.created,c.source,c.assistant,c.question FROM note_evidence e
+               JOIN conversations c ON e.record_id=c.id WHERE e.note_id=?
+               ORDER BY c.created DESC LIMIT 30""",
+            (key,),
+        )
+        return {"items": [dict(r) for r in rows]}
+
+    def save_note(
+        self, text, source, key=None, *, category="", expires=None, pattern=None
+    ):
         if (
             not isinstance(text, str)
             or not (text := text.strip())
@@ -177,6 +249,12 @@ class SharedMemory:
             raise Invalid(f"请填写 1 到 {MAX_NOTE} 个字的记忆")
         if CREDENTIAL.search(text):
             raise Invalid("请不要将密码、验证码或密钥等敏感信息加入共享记忆")
+        if category == "":
+            category = habits.classify(text)
+        if category not in habits.CATEGORIES:
+            raise Invalid("请选择有效的记忆分类")
+        if expires is not None and expires <= time.time():
+            raise Invalid("记忆已过期")
         items = self.notes()
         if key is not None and (
             type(key) is not int or not any(r["id"] == key for r in items)
@@ -194,32 +272,61 @@ class SharedMemory:
                     # An explicit confirmation pins a previously inferred fact.
                     key = item["id"]
                     break
+                if key is not None and (source == "manual" or pattern):
+                    break
                 return False
         others = [item for item in items if item["id"] != key]
         size = sum(len(r["text"]) for r in others) + len(text)
         evict = []
-        for item in reversed(others):
+        ranked = sorted(
+            (n for n in others if n["source"] == "auto"),
+            key=lambda n: (
+                n["expires"] is None,
+                n["expires"] or 0,
+                min(n["days"], 3),
+                n["updated"],
+                n["id"],
+            ),
+        )
+        for item in ranked:
             if len(others) - len(evict) < MAX_NOTES and size <= MAX_TOTAL:
                 break
-            if item["source"] == "auto":
-                evict.append((item["id"],))
-                size -= len(item["text"])
+            evict.append((item["id"],))
+            size -= len(item["text"])
         if len(others) - len(evict) >= MAX_NOTES or size > MAX_TOTAL:
             raise Invalid(f"长期记忆最多 {MAX_NOTES} 条、合计 {MAX_TOTAL} 个字")
+        values = text, source, time.time(), category, expires, pattern
         if key is None:
             self.db.execute(
-                "INSERT INTO shared_notes(text,source,updated) VALUES (?,?,?)",
-                (text, source, time.time()),
+                "INSERT INTO shared_notes(text,source,updated,category,expires,pattern) VALUES (?,?,?,?,?,?)",
+                values,
             )
         else:
             self.db.execute(
-                "UPDATE shared_notes SET text=?,source=?,updated=? WHERE id=?",
-                (text, source, time.time(), key),
+                "UPDATE shared_notes SET text=?,source=?,updated=?,category=?,expires=?,pattern=? WHERE id=?",
+                (*values, key),
             )
+            self.db.execute("DELETE FROM note_evidence WHERE note_id=?", (key,))
         self.db.executemany("DELETE FROM shared_notes WHERE id=?", evict)
         # Background consolidation must not interrupt an ongoing conversation.
         self.changed(clear=source != "auto" and key is not None)
         return True
+
+    def delete_note(self, key):
+        item = next((n for n in self.notes() if n["id"] == key), None)
+        if type(key) is not int or item is None:
+            raise Invalid("请选择已有的记忆")
+        with self.db:
+            self.db.execute("BEGIN")
+            # Don't infer a related habit from earlier observations after
+            # forgetting a preference, whether it was automatic or explicit.
+            self.db.executemany(
+                "DELETE FROM habit_hits WHERE topic=?",
+                [(topic,) for topic in habits.topics(item["text"])],
+            )
+            self.db.execute("DELETE FROM shared_notes WHERE id=?", (key,))
+            self.db.execute("DELETE FROM memory_queue")
+        self.changed()
 
     def local_answer(self, query, source):
         op = command(query)
@@ -239,8 +346,9 @@ class SharedMemory:
     def messages(self, config, source, query):
         # Rebuild from plain text. Never replay another provider's message
         # metadata, hidden reasoning, credentials or system prompt.
-        notes = [row["text"] for row in self.notes()]
+        items = self.notes()
         recent = self.recent(source)
+        notes = habits.recall(items, query, recent)
         prompt = config.prompt or ""
         if notes or recent:
             prompt += (
@@ -272,11 +380,13 @@ class SharedMemory:
 
     def public(self):
         pending = self.db.execute("SELECT COUNT(*) FROM memory_queue").fetchone()[0]
+        items = self.notes()
         return {
             **self.summary(),
             "pending": pending,
             "analysis": self.analysis.summary(limit=3),
-            "items": self.notes(),
+            "items": items,
+            "habits": habits.candidates(self.db, items),
             "limits": {"total": MAX_TOTAL, "count": MAX_NOTES, "length": MAX_NOTE},
             "recent": {
                 channel: [
@@ -288,6 +398,9 @@ class SharedMemory:
         }
 
     def update(self, data, settings):
+        self.expire_notes()
+        if data.get("action") == "evidence":
+            return self.evidence(data.get("id"))
         if data.get("action") == "clear_analysis":
             self.analysis.clear(data.get("through"))
             return self.public()
@@ -295,21 +408,39 @@ class SharedMemory:
             raise Invalid("共享记忆已更新，请刷新后再编辑")
         match data.get("action"):
             case "save":
-                self.save_note(data.get("text"), "manual", data.get("id"))
+                ttl = data.get("lifetime", "0")
+                if ttl == "keep":
+                    expires = next(
+                        (
+                            n["expires"]
+                            for n in self.notes()
+                            if n["id"] == data.get("id")
+                        ),
+                        None,
+                    )
+                    if expires is None:
+                        raise Invalid("原有效期已变更，请刷新后再编辑")
+                elif ttl in ("0", "1", "7", "30", "90"):
+                    expires = (
+                        time.time() + int(ttl) * habits.DAY if ttl != "0" else None
+                    )
+                else:
+                    raise Invalid("请选择记忆的有效期")
+                self.save_note(
+                    data.get("text"),
+                    "manual",
+                    data.get("id"),
+                    category=data.get("category", ""),
+                    expires=expires,
+                )
             case "delete":
-                key = data.get("id")
-                if (
-                    type(key) is not int
-                    or key <= 0
-                    or key >= 2**63
-                    or not self.db.execute(
-                        "DELETE FROM shared_notes WHERE id=?", (key,)
-                    ).rowcount
-                ):
-                    raise Invalid("请选择已有的记忆")
-                # A pending transcript must never resurrect a deleted note.
-                self.db.execute("DELETE FROM memory_queue")
-                self.changed()
+                self.delete_note(data.get("id"))
+            case "dismiss_habit":
+                topic = data.get("topic")
+                if not isinstance(topic, str) or topic not in habits.TOPICS:
+                    raise Invalid("请选择有效的候选习惯")
+                self.db.execute("DELETE FROM habit_hits WHERE topic=?", (topic,))
+                self.changed(clear=False)
             case "clear":
                 if data.get("source") not in ("voice", "web"):
                     raise Invalid("请选择要清空的上下文")

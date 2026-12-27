@@ -56,7 +56,22 @@ button,select,a {touch-action:manipulation}
 .nav-link:hover {background:var(--soft)}
 .nav-link.selected {background:var(--tint);color:var(--brand);font-weight:620}
 .nav-link.selected .ico {color:inherit;stroke-width:2}
-.side-end {margin-top:auto;padding-top:45px}
+.side-end {margin-top:auto;padding-top:20px}
+@media(max-height:820px) {
+  #sidebar .brand {height:65px}
+  .caption {margin:20px 0 8px}
+  .nav-link {padding-block:9px;margin-bottom:2px}
+  .side-end {padding-top:12px}
+}
+#destination,#backup-restore .example {overflow-wrap:anywhere}
+.backup-panel {margin-top:var(--gap)}
+.backup-panel small {line-height:1.75;margin-top:8px}
+@media(max-width:650px){
+  .backup-panel h2 {width:100%}
+  .backup-panel .spacer {display:none}
+}
+#privacy .btn {font-size:12px;height:30px;padding-inline:9px}
+@media(max-width:430px){#bar:has(#privacy .btn) #online{display:none}}
 .side-end button {color:var(--muted);font-weight:450}
 .host {border-top:1px solid var(--line);padding:19px 6px 0; margin:14px 3px 0}
 .hosticon,.tile,.logo,.record-icon,.empty-icon {display:grid;place-items:center;flex-shrink:0}

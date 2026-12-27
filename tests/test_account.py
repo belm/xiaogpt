@@ -45,7 +45,15 @@ class ConsoleLoginTests(unittest.IsolatedAsyncioTestCase):
         return r
 
     async def check_access(self, status):
-        for path in ("status", "memory", "history", "events", "analysis"):
+        for path in (
+            "status",
+            "memory",
+            "history",
+            "events",
+            "analysis",
+            "metrics",
+            "backup",
+        ):
             r = await self.client.get("/api/" + path, headers=self.headers)
             self.assertEqual(r.status, status)
             if status == 401:
@@ -61,6 +69,7 @@ class ConsoleLoginTests(unittest.IsolatedAsyncioTestCase):
             "delete",
             "memory",
             "recognize",
+            "backup",
         ):
             self.assertEqual(
                 (

@@ -7,6 +7,8 @@ from pathlib import Path
 
 from aiohttp import web
 
+from . import backup
+
 from .account import Account
 from .runtime import Runtime
 from .settings import Invalid, field
@@ -111,6 +113,12 @@ def create_app(runtime: Runtime):
             return web.json_response(runtime.snapshot())
         if request.path == "/api/events":
             return web.json_response(runtime.store.events())
+        if request.path == "/api/metrics":
+            return web.json_response(
+                runtime.store.metrics.public(request.query.get("days", "7"))
+            )
+        if request.path == "/api/backup":
+            return web.json_response(backup.export_settings(runtime.settings))
         if request.path == "/api/memory":
             return web.json_response(runtime.store.memory.public())
         if request.path == "/api/analysis":
@@ -146,7 +154,11 @@ def create_app(runtime: Runtime):
                 await runtime.control(data.get("action"))
                 result = runtime.snapshot()
             case "/api/save":
+                if data.get("action") in ("restore", "fallback"):
+                    await account.confirm(request, data.get("password"))
                 result = await runtime.save(data)
+            case "/api/backup":
+                result = backup.preview(runtime.settings, data.get("backup"))
             case "/api/memory":
                 result = runtime.store.memory.update(data, runtime.settings)
             case "/api/test":
@@ -156,12 +168,11 @@ def create_app(runtime: Runtime):
                     field(data, "query", 500, "测试文本")
                 )
             case "/api/chat":
-                answer = await runtime.chat(
+                result = await runtime.chat_reply(
                     field(data, "id", 128, "助手"),
                     field(data, "question", 3000, "问题"),
                     data.get("reset") is True,
                 )
-                result = {"answer": answer}
             case "/api/delete":
                 key = data.get("id")
                 if type(key) is not int or not 0 < key < 2**63:
@@ -182,10 +193,33 @@ def create_app(runtime: Runtime):
         "mark.svg",
         "login.js",
         "login.css",
+        "memory_plus.css",
+        "memory_plus.js",
+        "voice.js",
+        "backup.js",
+        "insights.js",
+        "insights.css",
     ):
         app.router.add_get("/" + name, static)
-    for name in ("status", "history", "events", "memory", "analysis"):
+    for name in (
+        "status",
+        "history",
+        "events",
+        "memory",
+        "analysis",
+        "backup",
+        "metrics",
+    ):
         app.router.add_get("/api/" + name, get)
-    for name in ("control", "save", "test", "recognize", "chat", "delete", "memory"):
+    for name in (
+        "control",
+        "save",
+        "test",
+        "recognize",
+        "chat",
+        "delete",
+        "memory",
+        "backup",
+    ):
         app.router.add_post("/api/" + name, post)
     return app
