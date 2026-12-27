@@ -692,6 +692,37 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.store.memory.notes()[0]["text"], "习惯喝白茶")
         self.assertEqual(self.store.memory.public()["pending"], 0)
         self.assertEqual(self.store.summary()["total"], 5)
+        self.assertEqual((await self.client.get("/api/analysis")).status, 403)
+        response = await self.client.get("/api/analysis", headers=self.headers)
+        log = await response.json()
+        self.assertEqual(log["count"], 1)
+        self.assertNotIn("白茶", str(log) + str(self.store.events()))
+        run = log["items"][0]
+        self.assertEqual(run["model"], "analysis")
+        self.assertEqual((run["existing"], run["turns"], run["uncited"]), (1, 4, 3))
+        detail_url = "/api/analysis?id=" + str(run["id"])
+        details = await (await self.client.get(detail_url, headers=self.headers)).json()
+        self.assertEqual(
+            [r["question"] for r in details["inputs"]],
+            [r["text"] for r in payload["new"]],
+        )
+        self.assertEqual(details["changes"][0]["after_text"], "习惯喝白茶")
+        self.assertNotIn("secret-", str(details))
+        self.assertNotIn("answer", str(details))
+        self.assertNotIn("喜欢骑车", str(details))
+        for bad in ("", "-1", "x", "0", "9" * 20):
+            r = await self.client.get("/api/analysis?id=" + bad, headers=self.headers)
+            self.assertEqual(r.status, 400)
+        self.store.record("web", self.cfg.config(), "下一轮", "好", 1, True, learn=True)
+        await self.memory("clear_analysis", 400, through=True)
+        await self.memory("clear_analysis", through=run["id"])
+        self.assertEqual(
+            (await self.client.get(detail_url, headers=self.headers)).status, 400
+        )
+        self.assertEqual(self.store.memory.public()["analysis"]["count"], 0)
+        self.assertEqual(len(self.store.memory.notes()), 2)
+        self.assertEqual(len(self.rt.learner.pending()), 1)
+        self.assertEqual(self.store.summary()["total"], 6)
 
     async def test_analyzer_snapshot_private_key_and_no_fallback(self):
         self.assertIsNone(self.cfg.public()["memory_model"])
@@ -769,6 +800,7 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("test-only", str(self.ring.keys))
         self.assertEqual(self.store.summary()["total"], 1)
         self.assertEqual(len(self.store.memory.notes()), 1)
+        self.assertEqual(self.store.memory.analysis.summary()["count"], 0)
 
     async def test_switch_mid_voice_reply_keeps_context_without_forwarding(self):
         await self.share(automatic=True)
@@ -793,7 +825,7 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
 
         async def switch(*_):
             await self.post("save", self.analyzer(model="new-model"))
-            return [(None, "旧结果")]
+            return [(None, "旧结果", "喝茶")]
 
         with (
             patch("xiaogpt.admin.learning.QUIET", 0),
@@ -803,6 +835,9 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
             extract.assert_awaited_once()
         self.assertEqual(len(self.rt.learner.pending()), 1)
         self.assertFalse(self.store.memory.notes())
+        self.assertEqual(
+            self.store.memory.analysis.summary()["items"][0]["status"], "discarded"
+        )
         await self.post(
             "save", self.analyzer(base="https://different.example/v1", key="custom")
         )

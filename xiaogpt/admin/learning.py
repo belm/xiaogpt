@@ -10,6 +10,7 @@ from itertools import groupby
 import republic
 
 from xiaogpt.bot import Chatbot
+from .analysis_log import differences
 from .memory import CREDENTIAL, MAX_NOTE, endpoint
 from .settings import Invalid
 
@@ -72,7 +73,7 @@ def parse_changes(reply, questions):
             and len(quote.strip()) >= 2
             and any(quote in question for question in questions)
         ):
-            result.append((key or None, note.strip()))
+            result.append((key or None, note.strip(), quote))
     return result
 
 
@@ -96,7 +97,7 @@ async def extract(config, notes, rows):
         changes = parse_changes(response.text, [r["question"] for r in rows])
         # Only allow targets that existed in this exact input snapshot.
         editable = {n["id"] for n in notes if n["source"] == "auto"}
-        return [(k, text) for k, text in changes if k is None or k in editable]
+        return [c for c in changes if c[0] is None or c[0] in editable]
     finally:
         await bot.close()
 
@@ -119,7 +120,7 @@ class Learner:
 
     def pending(self):
         return self.db.execute(
-            """SELECT q.*, c.question, c.created, c.source
+            """SELECT q.*, c.question, c.created, c.source, c.model
                FROM memory_queue q JOIN conversations c ON c.id=q.record_id
                ORDER BY q.record_id LIMIT ?""",
             (BATCH,),
@@ -159,6 +160,15 @@ class Learner:
             ):
                 return
             revision = self.memory.revision
+            notes = self.memory.notes()
+            started = time.monotonic()
+            model = (
+                batch[0]["model"]
+                if pid is not None
+                else self.settings.memory_model.get("model", "未配置")
+            )
+            config = None
+            error = None
             try:
                 if pid is None:
                     config = self.settings.memory_config()
@@ -168,23 +178,72 @@ class Learner:
                     config = self.settings.for_profile(pid)
                     if not self.memory.active(config):
                         return
+                model = config.model
                 async with asyncio.timeout(45):
-                    changes = await extract(config, self.memory.notes(), batch)
+                    changes = await extract(config, notes, batch)
+            except TimeoutError:
+                error = "模型请求超时"
+            except (ValueError, KeyError, TypeError):
+                error = "模型配置或密钥不可用" if config is None else "模型返回格式有误"
             except Exception:
-                if revision == self.memory.revision and self.current(ids):
-                    self.failed(ids, batch[0]["attempts"])
-                return
+                error = "模型请求失败"
             # Recheck after network I/O. A deletion, edit, or opt-out wins.
-            if revision != self.memory.revision or not self.current(ids):
+            if not self.current(ids):
                 return
+            model = model.removeprefix("openai:")
+            if CREDENTIAL.search(model) or "://" in model:
+                model = "已隐藏"
+            log = self.memory.analysis
             with self.db:
                 self.db.execute("BEGIN")
-                for key, text in changes:
-                    try:
-                        self.memory.save_note(text, "auto", key)
-                    except Invalid:
-                        continue
+                if revision != self.memory.revision:
+                    log.record(
+                        batch,
+                        len(notes),
+                        model,
+                        started,
+                        "discarded",
+                        reason="记忆或配置已变更，本次结果未写入",
+                    )
+                    return
+                if error:
+                    retry = self.failed(ids, batch[0]["attempts"])
+                    log.record(
+                        batch,
+                        len(notes),
+                        model,
+                        started,
+                        "retry" if retry else "failed",
+                        reason=error,
+                        retry_at=retry,
+                    )
+                    return
+                actual, quotes = self.apply_changes(notes, changes)
+                log.record(
+                    batch,
+                    len(notes),
+                    model,
+                    started,
+                    "done",
+                    changes=actual,
+                    quotes=quotes,
+                )
                 self.finish(ids)
+                result = f"变更 {len(actual)} 条记忆" if actual else "记忆无变化"
+                self.store.event(f"自动整理完成，分析 {len(batch)} 轮，{result}")
+
+    def apply_changes(self, notes, changes):
+        # Only count quotes supporting a final change, even if a note was edited twice.
+        evidence = {}
+        for key, text, quote in changes:
+            try:
+                if self.memory.save_note(text, "auto", key):
+                    evidence[text] = quote
+            except Invalid:
+                continue
+        actual = list(differences(notes, self.memory.notes()))
+        quotes = {evidence[new] for _, _, _, new in actual if new in evidence}
+        return actual, quotes
 
     def current(self, ids):
         return ids == [r["record_id"] for r in self.pending()[: len(ids)]]
@@ -205,3 +264,4 @@ class Learner:
             [(retry, key) for key in ids],
         )
         self.store.event("自动整理记忆暂时失败，稍后重试", "error")
+        return retry

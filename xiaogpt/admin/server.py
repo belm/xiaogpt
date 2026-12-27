@@ -101,6 +101,19 @@ def create_app(runtime: Runtime):
             return web.json_response(runtime.store.events())
         if request.path == "/api/memory":
             return web.json_response(runtime.store.memory.public())
+        if request.path == "/api/analysis":
+            log = runtime.store.memory.analysis
+            if "id" not in request.query:
+                return web.json_response(log.summary())
+            key = request.query["id"]
+            if (
+                not key.isascii()
+                or not key.isdigit()
+                or len(key) > 19
+                or not 0 < int(key) < 2**63
+            ):
+                raise Invalid("无效的分析日志编号")
+            return web.json_response(log.detail(int(key)))
         before = request.query.get("before", "0")
         if not before.isascii() or not before.isdigit() or len(before) > 16:
             raise Invalid("无效的记录位置")
@@ -148,7 +161,7 @@ def create_app(runtime: Runtime):
     app.cleanup_ctx.append(lifetime)
     for name in ("", "app.js", "style.css", "icons.js", "wave.js", "mark.svg"):
         app.router.add_get("/" + name, static)
-    for name in ("status", "history", "events", "memory"):
+    for name in ("status", "history", "events", "memory", "analysis"):
         app.router.add_get("/api/" + name, get)
     for name in ("control", "save", "test", "recognize", "chat", "delete", "memory"):
         app.router.add_post("/api/" + name, post)

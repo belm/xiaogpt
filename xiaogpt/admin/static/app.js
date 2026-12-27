@@ -134,8 +134,65 @@ async function events(){
   const data=await api("events");
   patch("#events",data.map(r=>`<div class="event"><time>${date(r.created,true)}</time><span class="severity ${r.level}">${r.level==="error"?"异常":"正常"}</span>${esc(r.message)}</div>`).join(""));
 }
-let memoryData, memoryRequest=0;
-const memoryPage=()=>title(act("add-note","添加记忆","plus","primary"))+`<div id="memory-page" aria-live="polite"></div>`;
+let memoryData, memoryRequest=0, analysisIndex;
+const memoryPage=()=>title(act("analysis","分析日志","clock")+act("add-note","添加记忆","plus","primary"))+`<div id="memory-page" aria-live="polite"></div>`;
+function analysisResult(r){
+  const failure={retry:"失败 · 已安排重试",failed:"连续失败 · 已跳过",discarded:"结果已丢弃"};
+  if(r.status!=="done")return failure[r.status];
+  return [["新增",r.added],["更新",r.updated],["淘汰",r.evicted]]
+    .filter(([,n])=>n).map(([label,n])=>label+" "+n+" 条").join(" · ")||"记忆无变化";
+}
+function analysisRows(log){
+  if(!log.items.length)return `<div class="analysis-empty">${i("clock",22)}<b>暂无分析记录</b><small>自动整理完成后，这里会显示处理结果。没有记忆变化的批次也会记录。</small></div>`;
+  return log.items.map(r=>`<button class="analysis-row row" data-act="analysis-detail" data-id="${r.id}">
+    <span class="grow"><span class="row wrap">
+      <b class="${r.status==="done"?(r.added+r.updated?"good":""):"danger"}">${analysisResult(r)}</b>
+      <time title="${date(r.created,true)}">${date(r.created)}</time></span>
+      <small title="${esc(r.model)}">${r.turns} 轮 · ${seconds(r.elapsed)} 秒 · ${esc(r.model)}</small>
+    </span>${i("right",16)}</button>`).join("");
+}
+async function analysisList(){
+  const log=await api("analysis");
+  if(page()!=="memory")return;
+  analysisIndex=log;
+  pop("记忆分析日志",`<div class="analysis-list">
+    <small>本机保留最近 ${log.limit} 次分析。删除对话或记录到期会一并清除关联批次。</small>
+    ${analysisRows(log)}</div>${log.items.length?`<div class="dialog-actions">
+      <small>共 ${log.count} 次</small><div class="spacer"></div>${act("clear-analysis","清空分析日志","trash","danger",`data-id="${log.items[0].id}"`)}</div>`:""}`);
+  dialog.scrollTop=0;
+}
+function changeRow(c){
+  if(c.kind==="evicted")return "";
+  const add=c.kind==="added";
+  return `<div class="analysis-change"><span class="tag">${add?"新增":"更新"}</span>
+    <div class="grow">${c.after_text===null?'<small>记忆已更改或删除，旧内容已清除</small>':
+      `${add?"":`<div class="muted"><s>${esc(c.before_text)}</s></div>`}${esc(c.after_text)}`}</div></div>`;
+}
+async function analysisDetail(id){
+  const fromList=!!$(".analysis-list");
+  const r=(fromList?analysisIndex:memoryData.analysis).items.find(r=>r.id===id);
+  if(!r)return;
+  const info=await api("analysis?id="+id);
+  if(page()!=="memory"||(fromList&&!$(".analysis-list"))||(!fromList&&dialog.open))return;
+  const done=r.status==="done";
+  const result=done?(info.changes.map(changeRow).join("")+
+    (r.evicted?`<p class="muted">达到容量上限，已淘汰 ${r.evicted} 条旧的自动记忆。</p>`:"")
+    ||'<p class="muted">本次分析未新增或更新长期记忆。</p>'):
+    `<p class="muted">${esc(r.reason)}。${r.retry_at?"计划重试时间为 "+date(r.retry_at,true)+"。":""}</p>`;
+  pop("分析详情",`<div class="form-body analysis-detail">
+    <div class="row wrap"><b class="${done?"good":"danger"}">${analysisResult(r)}</b><time>${date(r.created,true)}</time></div>
+    <div class="row">${logo(r.model)}<div class="grow"><b>${esc(r.model)}</b><small>第 ${r.attempt} 次尝试 · 用时 ${seconds(r.elapsed)} 秒</small></div></div>
+    <div class="analysis-stats"><span>${done?"分析":"本批"} ${r.turns} 轮</span><span>${done?"参考":"已有"} ${r.existing} 条记忆</span>${done?`<span>${r.uncited} 轮未引用</span>`:""}</div>
+    ${result}
+    <details><summary>本批用户发言（${r.turns} 轮）</summary>
+      ${done?"<small>按写入记忆时引用的原文片段匹配。同一片段出现在多轮时，每轮都会标为「引用匹配」。</small>":""}
+      ${info.inputs.map(t=>`<div class="analysis-source">
+        <div class="row wrap"><b>${esc(t.assistant)}</b><span>${sources[t.source]}</span><time>${date(t.created,true)}</time>
+        ${done?`<span class="${t.cited?"good":""}">${t.cited?"引用匹配":"未引用"}</span>`:""}</div>
+        <p>${esc(t.question)}</p></div>`).join("")}
+    </details></div><div class="dialog-actions">${act("analysis","全部日志","left")}<div class="spacer"></div>${act("close","关闭",null,"primary")}</div>`);
+  dialog.scrollTop=0;
+}
 async function loadMemory(){
   const ticket=++memoryRequest;
   const data=await api("memory");
@@ -181,10 +238,14 @@ async function loadMemory(){
     <small>${count} / ${limits.total} 字</small></div>
     <div class="hint">${i("bulb",17)}<span>${hint}</span></div>
     ${notes||empty("还没有长期记忆",learning?"从新对话中提炼的习惯和偏好会显示在这里":"可以先记下称呼、习惯或偏好")}
-    </section><section class="panel contexts"><div class="panel-title"><h2>最近上下文</h2></div>
+    </section><div class="memory-side"><section class="panel contexts"><div class="panel-title"><h2>最近上下文</h2></div>
       <p>两位助手可在同一入口接着聊。语音和文字分开，闲置 30 分钟后清空。</p>
       ${channel("voice")}${channel("web")}
-    </section></div>`);
+    </section>
+    <section class="panel analysis-panel"><div class="panel-title"><h2>记忆分析日志</h2>
+      <button class="row" data-act="analysis">查看全部 ${i("arrow",15)}</button></div>
+      ${analysisRows(data.analysis)}
+    </section></div></div>`);
 }
 function editNote(item,fromRecord=false){
   const revision=fromRecord?state.sharing.revision:memoryData.revision;
@@ -537,6 +598,12 @@ async function action(btn){
       break;
     case "sharing":sharingOptions();break;
     case "analyzer":editAnalyzer();break;
+    case "analysis":await analysisList();break;
+    case "analysis-detail":await analysisDetail(Number(id));break;
+    case "clear-analysis":
+      if(confirm("清空当前分析日志和变更详情？原对话、长期记忆和待处理任务均保留。"))
+        await changeMemory({action:"clear_analysis",through:Number(id)},"已清空分析日志");
+      break;
     case "preview-context":previewContext(id);break;
     case "clear-context":
       if(confirm("清空"+sources[id]+"上下文？长期记忆和对话记录会保留。"))

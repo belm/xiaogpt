@@ -8,6 +8,7 @@ from hashlib import sha256
 
 import republic
 
+from .analysis_log import AnalysisLog
 from .settings import Invalid
 
 MAX_NOTE = 200
@@ -69,6 +70,7 @@ class SharedMemory:
             db.execute(
                 "ALTER TABLE memory_queue ADD COLUMN destination TEXT NOT NULL DEFAULT ''"
             )
+        self.analysis = AnalysisLog(db)
         self.destination = ""
         row = db.execute("SELECT members,rounds FROM sharing WHERE id=1").fetchone()
         self.members = json.loads(row["members"]) if row else {}
@@ -273,6 +275,7 @@ class SharedMemory:
         return {
             **self.summary(),
             "pending": pending,
+            "analysis": self.analysis.summary(limit=3),
             "items": self.notes(),
             "limits": {"total": MAX_TOTAL, "count": MAX_NOTES, "length": MAX_NOTE},
             "recent": {
@@ -285,6 +288,9 @@ class SharedMemory:
         }
 
     def update(self, data, settings):
+        if data.get("action") == "clear_analysis":
+            self.analysis.clear(data.get("through"))
+            return self.public()
         if data.get("revision") != self.revision:
             raise Invalid("共享记忆已更新，请刷新后再编辑")
         match data.get("action"):
