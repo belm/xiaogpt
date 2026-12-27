@@ -3,10 +3,30 @@
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from datetime import datetime
 
 from miservice import MiNAService
 
-from xiaogpt.config import valid_volume
+from xiaogpt.config import Config, valid_volume
+
+
+def effective_volume(config: Config, now: datetime | None = None) -> int | None:
+    """Snapshot the local schedule once per reply. An explicit mute always wins."""
+    return scheduled_volume(config.ai_volume, config.quiet_hours, now or datetime.now())
+
+
+def scheduled_volume(
+    ai_volume: int | None, quiet_hours: dict | None, now: datetime
+) -> int | None:
+    if ai_volume == 0 or not quiet_hours:
+        return ai_volume
+    clock = now.strftime("%H:%M")
+    start, end = quiet_hours["start"], quiet_hours["end"]
+    if start < end:
+        active = start <= clock < end
+    else:
+        active = clock >= start or clock < end
+    return quiet_hours["volume"] if active else ai_volume
 
 
 async def _read(service: MiNAService, device_id: str) -> int:

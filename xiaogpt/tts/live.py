@@ -69,22 +69,23 @@ class TetosLiveTTS(TTS):
         queue = get_queue(key)
 
         async def worker():
-            async for chunk in self.speaker.live(text_stream, lang):
-                queue.put(chunk)
-            queue.put(b"")
+            try:
+                async for chunk in self.speaker.live(text_stream, lang):
+                    queue.put(chunk)
+            finally:
+                queue.put(b"")
 
         task = asyncio.create_task(worker())
-        await self.mina_service.play_by_url(
-            self.device_id, f"http://{self.hostname}:{self.port}/{key}", _type=1
-        )
-
-        while True:
-            if await self.get_if_xiaoai_is_playing():
-                logger.debug("Xiaoai is playing, waiting")
+        try:
+            await self.play_url(f"http://{self.hostname}:{self.port}/{key}")
+            while await self.get_if_xiaoai_is_playing():
+                if task.done():
+                    task.result()
                 await asyncio.sleep(1)
-            else:
-                break
-        await task
+            await task
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     def _start_http_server(self):
         # set the port range

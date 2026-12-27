@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Literal
 
@@ -58,6 +59,27 @@ def valid_volume(value: object) -> bool:
     return type(value) is int and 0 <= value <= 100
 
 
+def validate_voice(followup_seconds, notice_delay_ms, wake_diagnostics, quiet_hours):
+    if type(followup_seconds) is not int or not 0 <= followup_seconds <= 120:
+        raise ValueError("追问时长须为 0 到 120 秒的整数")
+    if type(notice_delay_ms) is not int or not -1 <= notice_delay_ms <= 30000:
+        raise ValueError("提示延迟须为 -1 到 30000 毫秒的整数")
+    if type(wake_diagnostics) is not bool:
+        raise ValueError("请检查唤醒诊断开关")
+    if quiet_hours is not None and (
+        not isinstance(quiet_hours, dict)
+        or set(quiet_hours) != {"start", "end", "volume"}
+        or not valid_volume(quiet_hours["volume"])
+        or quiet_hours["start"] == quiet_hours["end"]
+        or any(
+            not isinstance(t, str)
+            or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", t)
+            for t in (quiet_hours["start"], quiet_hours["end"])
+        )
+    ):
+        raise ValueError("请选择不同的起止时间和 0 到 100 的整数音量")
+
+
 @dataclass
 class Config:
     hardware: str = "LX06"
@@ -77,6 +99,10 @@ class Config:
     keyword: Iterable[str] = KEY_WORD
     keyword_match: Literal["auto", "exact", "pinyin"] = "auto"
     keyword_aliases: list[str] = field(default_factory=list)
+    wake_diagnostics: bool = False
+    followup_seconds: int = 0
+    notice_delay_ms: int = 1500
+    quiet_hours: dict | None = None
     # Additional triggers select independent models on the same speaker.
     keyword_models: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The local service can supply keys directly without exporting them to its environment.
@@ -100,6 +126,12 @@ class Config:
     gpt_options: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        validate_voice(
+            self.followup_seconds,
+            self.notice_delay_ms,
+            self.wake_diagnostics,
+            self.quiet_hours,
+        )
         if self.ai_volume is not None and not valid_volume(self.ai_volume):
             raise ValueError("ai_volume must be null or an integer from 0 to 100")
         if self.proxy:

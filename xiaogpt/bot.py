@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 from typing import Any, AsyncIterator
 
 import httpx2
@@ -22,6 +23,7 @@ class Chatbot:
         self.config = config
         self.name = config.model.split(":", 1)[1]
         self.history: list[republic.Message] = []
+        self.first_token_at: float | None = None
         self._http_client = (
             httpx2.AsyncClient(proxy=config.proxy, timeout=600)
             if config.proxy
@@ -47,17 +49,23 @@ class Chatbot:
         del self.history[:-MAX_HISTORY_MESSAGES]
 
     async def ask(self, query: str, **options: Any) -> str:
+        self.first_token_at = None
         response = await self.model.chat(self._messages(query), **options)
+        if response.text:
+            self.first_token_at = time.monotonic()
         self._add_history(query, response.message)
         print(response.text)
         return response.text
 
     async def ask_stream(self, query: str, **options: Any) -> AsyncIterator[str]:
+        self.first_token_at = None
         async with self.model.stream(self._messages(query), **options) as stream:
 
             async def text_gen() -> AsyncIterator[str]:
                 async for event in stream:
                     if isinstance(event, TextDelta):
+                        if self.first_token_at is None and event.chunk:
+                            self.first_token_at = time.monotonic()
                         print(event.chunk, end="")
                         yield event.chunk
 

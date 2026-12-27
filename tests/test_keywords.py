@@ -1,7 +1,7 @@
 import json
 import os
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx2
 
@@ -77,6 +77,7 @@ class KeywordTests(unittest.IsolatedAsyncioTestCase):
             start_conversation="",
             end_conversation="",
             mute_xiaoai=True,
+            notice_delay_ms=0,
         )
 
     async def test_second_keyword_is_explicit(self):
@@ -151,6 +152,57 @@ class KeywordTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(matcher.match(query))
         matcher = KeywordMatcher(["小欧"], {}, "pinyin")
         self.assertEqual(matcher.match("小鸥问好"), ("小欧", "问好", "pinyin"))
+
+    def test_short_names_collapse_only_repetitions_at_the_start(self):
+        m = KeywordMatcher(
+            ["小欧"], {"小弟": {"keyword_match": "pinyin"}}, "pinyin", ["小奥"]
+        )
+        for phrase, name in (
+            ("小爱同学，小欧小欧", "小欧"),
+            ("小鸥、小奥 小O", "小欧"),
+            ("小奥小欧", "小欧"),
+            ("小D 小迪小弟", "小弟"),
+        ):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(m.classify(phrase + "！")[1], "empty")
+                result = m.match(phrase + "，3.14 与 3 哪个大？请小欧回答。")
+                self.assertEqual(result.keyword, name)
+                self.assertEqual(result.question, "3.14 与 3 哪个大？请小欧回答。")
+        for phrase in (
+            "小欧小弟，问好",
+            "小迪小欧",
+            "小弟弟在做什么",
+            "小爱同学 小弟弟",
+        ):
+            self.assertEqual(m.classify(phrase), (None, "rejected"))
+        self.assertEqual(m.match("小弟，弟弟呢").question, "弟弟呢")
+        self.assertEqual(m.match("小欧欧洲大吗").question, "欧洲大吗")
+        self.assertEqual(
+            KeywordMatcher(["帮我"], {}).match("帮我帮我妈妈写信").question,
+            "帮我妈妈写信",
+        )
+
+    async def test_wake_diagnostics_only_count_once_on_consumption_and_never_include_text(
+        self,
+    ):
+        self.bot.config = Config(keyword=["小弟"], wake_diagnostics=True)
+        self.bot.voice_event = Mock()
+        self.bot.need_ask_gpt({"query": "小弟弟的隐私"})
+        self.bot.voice_event.assert_not_called()
+        self.bot.last_record.get = AsyncMock(
+            side_effect=[
+                {"query": "小弟弟的隐私"},
+                {"query": "小弟小弟"},
+                {"query": "未匹配的内容"},
+                StopAsyncIteration,
+            ]
+        )
+        with self.assertRaises(StopAsyncIteration):
+            await self.bot._listen()
+        self.assertEqual(
+            [c.args[0] for c in self.bot.voice_event.call_args_list],
+            [{"kind": "wake", "method": m} for m in ("rejected", "empty", "unmatched")],
+        )
 
     def test_longest_prefix_wins_and_ambiguous_yaml_does_not_guess(self):
         matcher = KeywordMatcher(["小欧"], {"小欧小欧": {}})

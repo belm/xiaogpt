@@ -8,6 +8,7 @@ import httpx2
 
 from xiaogpt.bot import MAX_HISTORY_MESSAGES, Chatbot
 from xiaogpt.config import Config
+from xiaogpt.utils import split_sentences
 
 
 def completion(payload: dict) -> httpx2.Response:
@@ -74,6 +75,8 @@ class ChatbotTests(unittest.IsolatedAsyncioTestCase):
         bot = self.make_bot(gpt_options={"temperature": 0.5})
         self.assertEqual(bot.name, "test-model")
         self.assertEqual(await bot.ask("first", **bot.config.gpt_options), "ok")
+        self.assertIsNotNone(bot.first_token_at)
+        previous = bot.first_token_at
         self.assertEqual(
             [part async for part in bot.ask_stream("second")],
             ["你好。", "今天不错！"],
@@ -94,6 +97,26 @@ class ChatbotTests(unittest.IsolatedAsyncioTestCase):
             ],
         )
         self.assertEqual(len(bot.history), 4)
+        self.assertGreaterEqual(bot.first_token_at, previous)
+
+    async def test_first_sentence_can_end_inside_a_stream_event(self):
+        async def stream():
+            yield "圆周率约为 3.14。后面"
+            yield "还有。好！"
+
+        self.assertEqual(
+            [s async for s in split_sentences(stream())],
+            ["圆周率约为 3.14。", "后面还有。", "好！"],
+        )
+
+        async def long_sentence():
+            yield "第一步需要先将所有的茶叶放入干净的玻璃壶中，"
+            yield "加入热水。"
+
+        parts = [s async for s in split_sentences(long_sentence())]
+        self.assertEqual(
+            parts, ["第一步需要先将所有的茶叶放入干净的玻璃壶中，", "加入热水。"]
+        )
 
     async def test_prompt_change_and_history_limit(self):
         bot = self.make_bot()

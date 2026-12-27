@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import time
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 from typing import AsyncIterator
 
@@ -31,11 +31,13 @@ from xiaogpt.config import (
 from xiaogpt.keywords import KeywordMatcher
 from xiaogpt.tts import TTS, MiTTS, TetosFileTTS
 from xiaogpt.tts.live import TetosLiveTTS
-from xiaogpt.tts.volume import reply_volume
+from xiaogpt.tts.volume import effective_volume, reply_volume
 from xiaogpt.utils import calculate_tts_elapse, detect_language, parse_cookie_string
+from xiaogpt.voice import Followup, is_stop, safe_implicit
 
 EOF = object()
 PASS_TOKEN_KEYS = ("deviceId", "userId", "passToken")
+MODEL_TIMEOUT = 75
 
 
 class MiAccount(miservice.MiAccount):
@@ -108,12 +110,17 @@ class MiGPT:
         self.mina_service = None
         self.miio_service = None
         self.in_conversation = False
+        self._conversation_keyword = ""
+        self._followup = Followup()
+        self._speaking = asyncio.Lock()
+        self._stream_queue: asyncio.Queue | None = None
         self._chatbots: dict[str, Chatbot] = {}
         self.polling_event = asyncio.Event()
         self.last_record = asyncio.Queue(1)
         # setup logger
         self.log = logging.getLogger("xiaogpt")
         self.volume_warning = self.log.warning
+        self.voice_event = None
         self.log.setLevel(logging.DEBUG if config.verbose else logging.INFO)
         if not self.log.handlers:
             self.log.addHandler(RichHandler())
@@ -138,9 +145,9 @@ class MiGPT:
                 start = time.perf_counter()
                 if log_polling:
                     self.log.debug(
-                        "Polling_event, timestamp: %s %s",
+                        "Polling_event, timestamp: %s new=%s",
                         self.last_timestamp,
-                        new_record,
+                        bool(new_record),
                     )
                 await self.polling_event.wait()
                 if (
@@ -270,17 +277,38 @@ class MiGPT:
             self.config.keyword_aliases,
         )
 
-    def _route_question(self, record: dict | None) -> tuple[str, str]:
+    def _report(self, **event):
+        if self.voice_event is not None:
+            try:
+                self.voice_event(event)
+            except Exception as exc:
+                self.log.warning("Voice statistics failed (%s)", type(exc).__name__)
+
+    def allow_implicit(self) -> bool:
+        """The console overrides this to check live privacy and pause state."""
+        return True
+
+    def _route(self, record: dict | None) -> tuple[str, str, str]:
         query = ((record or {}).get("query") or "").strip()
-        if match := self._matcher.match(query):
-            return match.keyword, match.question
+        match, method = self._matcher.classify(query)
+        if match:
+            return match.keyword, match.question, method
         if (
-            self.config.start_conversation
-            and self.in_conversation
-            and not query.startswith(WAKEUP_KEYWORD)
+            method == "unmatched"
+            and (self.in_conversation or self._followup.active)
+            and safe_implicit(query)
+            and self.allow_implicit()
         ):
-            return "", query
-        return "", ""
+            if self.config.start_conversation and self.in_conversation:
+                return self._conversation_keyword, query, "conversation"
+            if self._followup.accepts(
+                record.get("time"), self.config.followup_seconds
+            ) and not self.need_change_prompt(record):
+                return self._followup.keyword, query, "followup"
+        return "", "", method
+
+    def _route_question(self, record: dict | None) -> tuple[str, str]:
+        return self._route(record)[:2]
 
     def _question(self, record: dict | None) -> str:
         return self._route_question(record)[1]
@@ -289,7 +317,7 @@ class MiGPT:
         return bool(self._question(record))
 
     def need_change_prompt(self, record):
-        query = record.get("query", "")
+        query = record.get("query") or ""
         return query.startswith(tuple(self.config.change_prompt_keyword))
 
     def _change_prompt(self, new_prompt):
@@ -344,32 +372,77 @@ class MiGPT:
                 return None
             last_record = records[0]
             timestamp = last_record.get("time")
-            if timestamp > self.last_timestamp:
+            if type(timestamp) is int and timestamp > self.last_timestamp:
                 try:
+                    last_record["_poll_ms"] = max(
+                        0, int(time.time() * 1000) - timestamp
+                    )
                     self.last_record.put_nowait(last_record)
                     self.last_timestamp = timestamp
+                    if self._stream_queue is not None:
+                        self._stream_queue.put_nowait(EOF)
                     return last_record
                 except asyncio.QueueFull:
                     pass
         return None
 
     async def do_tts(self, value):
-        if not self.config.use_command:
-            try:
-                await self.mina_service.text_to_speech(self.device_id, value)
-            except Exception:
-                pass
-        else:
-            await miio_command(
-                self.miio_service,
-                self.config.mi_did,
-                f"{self.config.tts_command} {value}",
-            )
+        await MiTTS.send(
+            self.mina_service, self.miio_service, self.device_id, self.config, value
+        )
+
+    def _can_announce(self) -> bool:
+        return (
+            self.allow_implicit()
+            and self.mina_service is not None
+            and not self.mi_session.closed
+            and self.polling_event.is_set()
+            and self.last_record.empty()
+            and not self.in_conversation
+            and not self._followup.active
+        )
+
+    async def announce(self, text: str) -> str:
+        """Only dispatch a reminder to an idle speaker, without invoking a model."""
+        if self._speaking.locked() or not self._can_announce():
+            return "busy"
+        volume = effective_volume(self.config)
+        if volume == 0:
+            return "muted"
+        async with self._speaking:
+            async with asyncio.timeout(5):
+                info = await self.mina_service.player_get_status(self.device_id)
+            status = (info or {}).get("status")
+            if (
+                type(status) is not int
+                or status not in (0, 2)
+                or not self._can_announce()
+            ):
+                return "busy"
+            async with reply_volume(
+                self.mina_service, self.device_id, volume, self.volume_warning
+            ):
+                # A user turn may have arrived during the status or volume requests.
+                if not self._can_announce():
+                    return "busy"
+                message = self._normalize(text)
+                async with asyncio.timeout(90):
+                    await self.do_tts(message)
+                    await asyncio.sleep(calculate_tts_elapse(message))
+                    await self.wait_for_tts_finish()
+        return "done"
+
+    async def _notice(self, message: str):
+        try:
+            async with asyncio.timeout(5):
+                await self.do_tts(message)
+        except Exception:
+            self.volume_warning("音箱未能播报提示语，请检查播报设置")
 
     async def _failure_notice(self, message: str, volume: int | None):
         if volume == 0:
             return
-        await self.do_tts(message)
+        await self._notice(message)
         if volume is not None:
             # The voice command returns before the error message finishes.
             await asyncio.sleep(calculate_tts_elapse(message))
@@ -402,37 +475,43 @@ class MiGPT:
     ) -> AsyncIterator[str]:
         chatbot = chatbot or self.chatbot
         if not self.config.stream:
-            answer = await chatbot.ask(query, **chatbot.config.gpt_options)
+            async with asyncio.timeout(MODEL_TIMEOUT):
+                answer = await chatbot.ask(query, **chatbot.config.gpt_options)
             message = self._normalize(answer) if answer else ""
             yield message
             return
 
         async def collect_stream(queue):
-            async for message in chatbot.ask_stream(
-                query, **chatbot.config.gpt_options
-            ):
-                await queue.put(message)
+            async with asyncio.timeout(MODEL_TIMEOUT):
+                async for message in chatbot.ask_stream(
+                    query, **chatbot.config.gpt_options
+                ):
+                    await queue.put(message)
 
         self.polling_event.set()
-        queue = asyncio.Queue()
+        queue = self._stream_queue = asyncio.Queue()
+        first = True
         is_eof = False
         task = asyncio.create_task(collect_stream(queue))
         task.add_done_callback(lambda _: queue.put_nowait(EOF))
         try:
             while not is_eof and self.last_record.empty():
                 message = await queue.get()
-                if message is EOF:
+                if message is EOF or not self.last_record.empty():
                     break
-                while not queue.empty():
+                # Never batch subsequent sentences into the first spoken line.
+                while not first and len(message) < 80 and not queue.empty():
                     if (next_msg := queue.get_nowait()) is EOF:
                         is_eof = True
                         break
                     message += next_msg
-                if message:
-                    yield self._normalize(message)
+                if message and (normalized := self._normalize(message)):
+                    yield normalized
+                    first = False
             if task.done():
                 task.result()
         finally:
+            self._stream_queue = None
             self.polling_event.clear()
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -454,6 +533,19 @@ class MiGPT:
             self.config.mi_did,
             f"{self.config.wakeup_command} {WAKEUP_KEYWORD} 0",
         )
+
+    async def _try_wake(self) -> bool:
+        if not self.allow_implicit():
+            return False
+        try:
+            async with asyncio.timeout(5):
+                result = await self.wakeup_xiaoai()
+            if type(result) is int and result == 0:
+                return self.allow_implicit()
+        except Exception:
+            pass
+        self.volume_warning("音箱未确认主动唤醒，请继续使用助手触发词")
+        return False
 
     async def run_forever(self):
         await self.init_all_data()
@@ -479,96 +571,177 @@ class MiGPT:
             self.polling_event.set()
             new_record = await self.last_record.get()
             self.polling_event.clear()  # stop polling when processing the question
-            query = new_record.get("query", "").strip()
-            if (
-                self.config.start_conversation
-                and query == self.config.start_conversation
-            ):
-                if not self.in_conversation:
-                    print("开始对话")
-                    self.in_conversation = True
-                    await self.wakeup_xiaoai()
-                await self.stop_if_xiaoai_is_playing()
-                continue
-            elif self.config.end_conversation and query == self.config.end_conversation:
-                if self.in_conversation:
-                    print("结束对话")
-                    self.in_conversation = False
-                await self.stop_if_xiaoai_is_playing()
-                continue
+            async with self._speaking:
+                await self._handle_record(new_record)
 
-            # we can change prompt
-            if self.need_change_prompt(new_record):
-                print(new_record)
-                self._change_prompt(new_record.get("query", ""))
+    async def _handle_record(self, record: dict):
+        if not self.allow_implicit():
+            self.in_conversation = False
+            self._followup.close()
+        raw = (record.get("query") or "").strip()
+        keyword, query, method = self._route(record)
+        continuous = self.in_conversation
+        active = continuous or self._followup.active
+        # Consume the wake before playback. A record queued during streaming
+        # must never inherit permission from the previous question.
+        self.in_conversation = False
+        self._followup.close()
+        if self.config.start_conversation and raw == self.config.start_conversation:
+            await self.stop_if_xiaoai_is_playing()
+            self._conversation_keyword = ""
+            self.in_conversation = await self._try_wake()
+            return
+        end = self.config.end_conversation
+        if (end and raw == end) or (active and is_stop(query or raw, end)):
+            self._conversation_keyword = ""
+            await self.stop_if_xiaoai_is_playing()
+            return
+        if self.need_change_prompt(record):
+            if not active:
+                self._change_prompt(raw)
+            return
+        if self.config.wake_diagnostics:
+            self._report(kind="wake", method=method)
+        if not query:
+            return
 
-            keyword, query = self._route_question(new_record)
-            if not query:
-                self.log.debug("No new xiao ai record")
-                continue
-
-            print("-" * 20)
-            print("问题：" + query + "？")
-
-            if self.config.mute_xiaoai:
-                await self.stop_if_xiaoai_is_playing()
-            else:
-                # waiting for xiaoai speaker done
-                await asyncio.sleep(8)
-            volume = self.config.ai_volume
-            async with reply_volume(
-                self.mina_service, self.device_id, volume, self.volume_warning
-            ):
-                try:
-                    chatbot = self._chatbot_for(keyword)
-                except (KeyError, ValueError) as exc:
-                    self.log.error(
-                        "请检查 %s 的模型配置 (%s)", keyword, type(exc).__name__
-                    )
+        if self.config.mute_xiaoai:
+            await self.stop_if_xiaoai_is_playing()
+        else:
+            await asyncio.sleep(8)  # Wait for XiaoAI's own reply.
+        volume = effective_volume(self.config)
+        async with reply_volume(
+            self.mina_service, self.device_id, volume, self.volume_warning
+        ):
+            try:
+                chatbot = self._chatbot_for(keyword)
+            except (KeyError, ValueError) as exc:
+                self.log.error("请检查 %s 的模型配置 (%s)", keyword, type(exc).__name__)
+                await self._failure_notice("这个助手还没配置好，请检查设置。", volume)
+                return
+            local = getattr(chatbot, "is_local_command", None)
+            command = bool(local and local(query))
+            if method in ("conversation", "followup"):
+                if not self.allow_implicit():
+                    return
+                if command:
                     await self._failure_notice(
-                        "这个助手还没配置好，请检查设置。", volume
+                        "请先叫助手名字，再使用这条指令。", volume
                     )
-                    continue
-                await self._answer(query, chatbot, new_record, volume)
-            if self.in_conversation:
-                print(f"继续对话，或用 `{self.config.end_conversation}` 结束对话")
-                await self.wakeup_xiaoai()
+                    return
+            answered = await self._answer(query, chatbot, record, volume, command)
+        if (
+            not answered
+            or not getattr(chatbot, "allow_followup", True)
+            or not self.last_record.empty()
+        ):
+            return
+        if continuous:
+            self._conversation_keyword = keyword
+            self.in_conversation = await self._try_wake()
+        elif self.config.followup_seconds and await self._try_wake():
+            if self.last_record.empty():
+                self._followup.open(keyword, self.config.followup_seconds)
+
+    async def _first(self, stream, prompt: str | None):
+        delay = self.config.notice_delay_ms
+        if not prompt or delay < 0:
+            return await anext(stream, None)
+        if delay == 0:
+            await self._notice(prompt)
+            return await anext(stream, None)
+        # The timeout decides whether to speak, not whether to cancel the model.
+        task = asyncio.create_task(anext(stream, None))
+        try:
+            done, _ = await asyncio.wait([task], timeout=delay / 1000)
+            if not done and self.last_record.empty():
+                await self._notice(prompt)
+            return await task
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def _answer(
-        self, query: str, chatbot: Chatbot, record: dict, volume: int | None
-    ):
+        self,
+        query: str,
+        chatbot: Chatbot,
+        record: dict,
+        volume: int | None,
+        command: bool,
+    ) -> bool:
         name = chatbot.config.assistant_name or chatbot.name
-        local = getattr(chatbot, "is_local_command", None)
-        if volume != 0 and not (local and local(query)):
-            await self.do_tts(f"正在问{name}，请耐心等待")
+        prompt = None if volume == 0 or command else f"正在问{name}，请耐心等待"
+        chatbot.voice_record_id = None
+        chatbot.first_token_at = None
+        started = time.monotonic()
+        first_sentence_at = None
+        stage = "model"
+        status = "interrupted"
+
+        async def ready(first, stream):
+            nonlocal stage
+            part = first
+            while part is not None:
+                yield part
+                try:
+                    part = await anext(stream, None)
+                except Exception:
+                    stage = "model"
+                    raise
+
         try:
-            print(
-                "以下是小爱的回答：",
-                record.get("answers", [])[0].get("tts", {}).get("text"),
-            )
-        except IndexError:
-            print("小爱没回")
-        print(f"以下是 {name} ({chatbot.name}) 的回答：", end="")
-        try:
-            stream = self.ask_gpt(query, chatbot)
-            if volume == 0:
-                # Still consume the model response for context and local history.
-                async for _ in stream:
-                    pass
+            async with (
+                asyncio.timeout(300),
+                aclosing(self.ask_gpt(query, chatbot)) as stream,
+            ):
+                first = await self._first(stream, prompt)
+                if not first:
+                    if self.last_record.empty():
+                        raise ValueError("No speech returned")
+                elif volume == 0:
+                    async for _ in stream:
+                        pass
+                    status = "muted"
+                else:
+                    stage = "playback"
+                    first_sentence_at = time.monotonic()
+                    await self.speak(ready(first, stream))
+                    status = "done"
+                if not self.last_record.empty():
+                    status = "interrupted"
+        except Exception as exc:
+            if stage == "playback":
+                status = "playback_error"
+                self.volume_warning("AI 语音播报失败，请检查音箱和播报设置")
             else:
-                await self.speak(stream)
-        except Exception as e:
-            print(f"{name} 回答出错 ({type(e).__name__})")
-            await self._failure_notice(f"{name}暂时无法回答，请稍后再试。", volume)
-        else:
-            print("回答完毕")
+                status = "timeout" if isinstance(exc, TimeoutError) else "model_error"
+                self.volume_warning(
+                    "语音模型请求超时" if status == "timeout" else "语音模型请求失败"
+                )
+                await self._failure_notice(f"{name}暂时无法回答，请稍后再试。", volume)
+        finally:
+            if chatbot.voice_record_id:
+
+                def millis(at):
+                    return round((at - started) * 1000) if at is not None else None
+
+                self._report(
+                    kind="answer",
+                    record_id=chatbot.voice_record_id,
+                    poll_ms=record.get("_poll_ms"),
+                    first_token_ms=millis(chatbot.first_token_at),
+                    first_sentence_ms=millis(first_sentence_at),
+                    total_ms=millis(time.monotonic()),
+                    status=status,
+                )
+        return status == "done" and not command
 
     async def speak(self, text_stream: AsyncIterator[str]) -> None:
         first_chunk = await text_stream.__anext__()
         # Detect the language from the first chunk
         # Add suffix '-' because tetos expects it to exist when selecting voices
         # however, the nation code is never used.
-        lang = detect_language(first_chunk) + "-"
+        lang = "zh-" if self.config.tts == "mi" else detect_language(first_chunk) + "-"
 
         async def gen():  # reconstruct the generator
             yield first_chunk

@@ -8,10 +8,11 @@ from unicodedata import normalize
 
 from pypinyin import lazy_pinyin
 
-from xiaogpt.config import WAKEUP_KEYWORD
+from xiaogpt.config import KEY_WORD, WAKEUP_KEYWORD
 
 PAUSE = re.compile(r"[\s,，、。.!！?？:：…;；~～]*")
 REPEATED = re.compile(r"([\u3400-\u9fff]{2,})\1")
+KINSHIP = re.compile(r"小([哥弟姐妹叔姨])\1")
 
 
 def compact(text: str) -> str:
@@ -66,6 +67,13 @@ class KeywordMatcher:
 
         self.lengths = {len(text) for text in self.literal}
         self.max_length = max(self.lengths, default=0)
+        # Collapse repetitions of short names only. Do not swallow a second
+        # command word in "帮我，帮我妈妈写封信" or change four-character routes.
+        self.names = {
+            word
+            for word in self.keywords
+            if len(compact(word)) == 2 and compact(word) not in KEY_WORD
+        }
         if self.phonetic:
             for text, (word, _) in self.literal.items():
                 if self.phonetic.get(sounds(text), word) != word:
@@ -86,10 +94,7 @@ class KeywordMatcher:
                 self.phonetic[key] = None
                 self.conflict = True
 
-    def match(self, query: str) -> Match | None:
-        query = query.strip()
-        pos = len(WAKEUP_KEYWORD) if query.startswith(WAKEUP_KEYWORD) else 0
-        pos = PAUSE.match(query, pos).end()
+    def _prefix(self, query: str, pos: int) -> tuple[str, str, int] | None:
         prefix = ""
         best = None
         # Keep offsets in the original string. Only compare complete triggers, with
@@ -104,7 +109,36 @@ class KeywordMatcher:
             text = compact(prefix)
             if literal := self.literal.get(text):
                 word, method = literal
-                best = Match(word, query[pos:], method)
+                best = word, method, pos
             elif self.phonetic and (word := self.phonetic.get(sounds(text))):
-                best = Match(word, query[pos:], "pinyin")
+                best = word, "pinyin", pos
         return best
+
+    def classify(self, query: str) -> tuple[Match | None, str]:
+        """Return a route and a content-free category for optional counters."""
+        query = query.strip()
+        pos = len(WAKEUP_KEYWORD) if query.startswith(WAKEUP_KEYWORD) else 0
+        pos = PAUSE.match(query, pos).end()
+        first = self._prefix(query, pos)
+        if not first:
+            return None, "unmatched"
+        word, method, end = first
+        if word in self.names:
+            while True:
+                # An unbroken "小弟弟" is a noun. An explicit pause as in
+                # "小弟，弟弟在做什么" still leaves the question intact.
+                if KINSHIP.match(query, pos):
+                    return None, "rejected"
+                pos = end
+                repeat = self._prefix(query, pos)
+                if not repeat or repeat[0] not in self.names:
+                    break
+                if repeat[0] != word:
+                    # Mixed names must not silently route to the wrong provider.
+                    return None, "rejected"
+                end = repeat[2]
+        match = Match(word, query[end:], method)
+        return match, method if match.question else "empty"
+
+    def match(self, query: str) -> Match | None:
+        return self.classify(query)[0]

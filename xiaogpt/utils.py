@@ -29,16 +29,28 @@ def calculate_tts_elapse(text: str) -> float:
     return len(_no_elapse_chars.sub("", text)) / speed
 
 
-_ending_punctuations = ("。", "？", "！", "；", "\n", "?", "!", ";")
+_ending = re.compile(r'(?:[。？！；\n!?;]+|(?<!\.)\.(?=\s))[」』”’")）]*')
+_clause = re.compile(r"[，、：]|[,;:](?=\s)")
 
 
 async def split_sentences(text_stream: AsyncIterator[str]) -> AsyncIterator[str]:
+    """Do not wait for a token boundary to coincide with the end of a sentence."""
     cur = ""
+    first = True
     async for text in text_stream:
         cur += text
-        if cur.endswith(_ending_punctuations):
-            yield cur
-            cur = ""
+        while cur:
+            end = _ending.search(cur)
+            # A long introduction can start playing at a natural pause.
+            if first and (clause := _clause.search(cur, 16)):
+                if not end or clause.start() < end.start():
+                    end = clause
+            if not end:
+                break
+            part, cur = cur[: end.end()], cur[end.end() :]
+            if part.strip():
+                first = False
+            yield part
     if cur:
         yield cur
 

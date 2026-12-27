@@ -58,33 +58,27 @@ class TetosFileTTS(TTS):
         return Path(output_file.name), duration
 
     async def synthesize(self, lang: str, text_stream: AsyncIterator[str]) -> None:
-        queue: asyncio.Queue[tuple[str, float]] = asyncio.Queue()
-        finished = asyncio.Event()
+        queue: asyncio.Queue[tuple[str, float] | None] = asyncio.Queue()
 
         async def worker():
             async for text in text_stream:
                 path, duration = await self.make_audio_file(lang, text)
                 url = f"http://{self.hostname}:{self.port}/{path.name}"
                 await queue.put((url, duration))
-            finished.set()
 
         task = asyncio.create_task(worker())
-
-        while True:
-            try:
-                url, duration = queue.get_nowait()
-            except asyncio.QueueEmpty:
-                if finished.is_set():
-                    break
-                else:
-                    await asyncio.sleep(0.1)
-                    continue
-            logger.debug("Playing URL %s (%s seconds)", url, duration)
-            await asyncio.gather(
-                self.mina_service.play_by_url(self.device_id, url, _type=1),
-                self.wait_for_duration(duration),
-            )
-        await task
+        # Wake the consumer on failure as well as success. Never leave synthesis
+        # draining the model stream after a rejected or cancelled playback.
+        task.add_done_callback(lambda _: queue.put_nowait(None))
+        try:
+            while item := await queue.get():
+                url, duration = item
+                await self.play_url(url)
+                await self.wait_for_duration(duration)
+            await task
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     def _start_http_server(self):
         # set the port range

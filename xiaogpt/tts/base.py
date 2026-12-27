@@ -36,8 +36,14 @@ class TTS(abc.ABC):
             await asyncio.sleep(1)
 
     async def get_if_xiaoai_is_playing(self) -> bool:
-        playing_info = await self.mina_service.player_get_status(self.device_id)
+        async with asyncio.timeout(10):
+            playing_info = await self.mina_service.player_get_status(self.device_id)
         return (playing_info or {}).get("status") == 1
+
+    async def play_url(self, url: str) -> None:
+        async with asyncio.timeout(10):
+            if not await self.mina_service.play_by_url(self.device_id, url, _type=1):
+                raise OSError("Speaker rejected audio URL")
 
     @abc.abstractmethod
     async def synthesize(self, lang: str, text_stream: AsyncIterator[str]) -> None:
