@@ -7,6 +7,7 @@ from pathlib import Path
 
 from aiohttp import web
 
+from .account import Account
 from .runtime import Runtime
 from .settings import Invalid, field
 from .tailnet import TAILNET_KEY
@@ -71,7 +72,16 @@ async def guard(request, handler):
 
 
 def create_app(runtime: Runtime):
-    app = web.Application(middlewares=[guard], client_max_size=65536)
+    account = Account(runtime.store.db)
+
+    @web.middleware
+    async def authenticated(request, handler):
+        if request.path.startswith("/api/") and request.path != "/api/auth":
+            if not account.valid(request):
+                return web.json_response({"error": "请登录管理后台"}, status=401)
+        return await handler(request)
+
+    app = web.Application(middlewares=[guard, authenticated], client_max_size=65536)
 
     async def lifetime(app):
         runtime.store.event("管理服务已启动")
@@ -91,7 +101,9 @@ def create_app(runtime: Runtime):
             await runtime.close()
 
     async def static(request):
-        name = request.path.lstrip("/") or "index.html"
+        name = request.path.lstrip("/")
+        if not name:
+            name = "index.html" if account.valid(request) else "login.html"
         return web.FileResponse(STATIC / name)
 
     async def get(request):
@@ -159,7 +171,18 @@ def create_app(runtime: Runtime):
         return web.json_response(result)
 
     app.cleanup_ctx.append(lifetime)
-    for name in ("", "app.js", "style.css", "icons.js", "wave.js", "mark.svg"):
+    app.router.add_get("/api/auth", account.handle)
+    app.router.add_post("/api/auth", account.handle)
+    for name in (
+        "",
+        "app.js",
+        "style.css",
+        "icons.js",
+        "wave.js",
+        "mark.svg",
+        "login.js",
+        "login.css",
+    ):
         app.router.add_get("/" + name, static)
     for name in ("status", "history", "events", "memory", "analysis"):
         app.router.add_get("/api/" + name, get)

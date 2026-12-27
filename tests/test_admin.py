@@ -92,6 +92,10 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
             "X-XiaoGPT": "1",
             "Origin": str(self.client.make_url("/").origin()),
         }
+        await self.post(
+            "auth",
+            {"action": "setup", "username": "owner", "password": "test-only login"},
+        )
 
     async def post(self, path, body, code=200):
         r = await self.client.post("/api/" + path, json=body, headers=self.headers)

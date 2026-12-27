@@ -39,6 +39,11 @@ async function api(path,body){
     opts.body=JSON.stringify(body);
   }
   const r=await fetch("/api/"+path,opts);
+  if(r.status===401){
+    document.body.replaceChildren();
+    location.reload();
+    throw new Error("请重新登录");
+  }
   const data=await r.json();
   if(!r.ok)throw new Error(data.error||"操作未完成，请检查服务");
   return data;
@@ -49,6 +54,7 @@ function shell(){
     <nav><div class="caption">工作空间</div>${nav("home")}${nav("history")}${nav("memory")}${nav("models")}
     <div class="caption">系统管理</div>${nav("events")}${nav("settings")}</nav>
     <div class="side-end"><button data-act="help" class="nav-link">${i("help",19)}使用帮助</button>
+    <button data-act="account" class="nav-link">${i("lock",19)}账号与退出</button>
     <div class="host"><span class="hosticon">${i("laptop",20)}</span><div><b>本地服务</b><small>${esc(location.host)}</small></div></div></div>`;
   $("#bar").innerHTML=`${tool("nav","切换侧边栏","menu")}<span class="divider"></span><span class="crumb">控制台</span>${i("right",14)}<b>${pages[page()][1]}</b>
     <div class="spacer"></div><span id="online"></span><span class="divider"></span>${tool("reload","刷新数据","refresh") }${tool("theme",dark()?"浅色模式":"深色模式",dark()?"sun":"moon")}`;
@@ -534,6 +540,18 @@ async function chat(form){
     refresh();
   }
 }
+async function account(){
+  const user=await api("auth");
+  pop("管理员账号",`<form id="account" method="post">
+    <div class="form-body">
+    ${input("username","用户名",user.username,'autocomplete="username" required maxlength="40"')}
+    ${input("current","当前密码","",'type="password" required autocomplete="current-password" maxlength="128"')}
+    ${input("password","新密码","",'type="password" required autocomplete="new-password" minlength="10" maxlength="128"')}
+    ${input("confirm","再次输入新密码","",'type="password" required autocomplete="new-password" minlength="10" maxlength="128"')}
+    <small>密码为 10 到 128 个字符。保存后其他设备需重新登录。</small></div>
+    <div class="dialog-actions">${act("logout","退出登录","lock","danger")}<div class="spacer"></div>${saveButton("更新账号")}</div>
+  </form>`);
+}
 function help(){
   const p=state?.settings.profiles||[];
   pop("使用帮助",`<div class="form-body guide">
@@ -569,6 +587,11 @@ async function action(btn){
       localStorage.setItem("xiaogpt-theme",document.documentElement.dataset.theme);
       shell();break;
     case "help":help();break;
+    case "account":await account();break;
+    case "logout":
+      await api("auth",{action:"logout"});
+      document.body.replaceChildren();
+      location.reload();break;
     case "reload":await refresh(true);break;
     case "quieter":$("#ai-volume").stepDown();updateVolume();break;
     case "louder":$("#ai-volume").stepUp();updateVolume();break;
@@ -649,6 +672,11 @@ document.addEventListener("submit",async e=>{
     if(kind==="chat")return await chat(f);
     if(kind==="recognize")return await recognize(f);
     const data=Object.fromEntries(new FormData(f));
+    if(kind==="account"){
+      if(data.password!==data.confirm)throw new Error("两次密码不一致");
+      await api("auth",{action:"change",username:data.username.trim(),password:data.password,current:data.current});
+      dialog.close();toast("账号已更新，其他设备需重新登录");return;
+    }
     if(kind==="note"){
       if(data.id)data.id=Number(data.id);
       return await changeMemory({...data,action:"save"},"已保存到长期记忆");

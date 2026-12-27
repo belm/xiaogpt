@@ -161,7 +161,16 @@ def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        "action", choices=["install", "prepare", "start", "stop", "status", "uninstall"]
+        "action",
+        choices=[
+            "install",
+            "prepare",
+            "start",
+            "stop",
+            "status",
+            "uninstall",
+            "reset-password",
+        ],
     )
     parser.add_argument("--tailscale", action=argparse.BooleanOptionalAction)
     args = parser.parse_args()
@@ -170,6 +179,11 @@ def main():
         parser.error(
             "请使用 install --tailscale 或 install --no-tailscale 切换监听地址"
         )
+    if action == "reset-password":
+        subprocess.run(
+            [PYTHON, "-B", "-m", "xiaogpt.admin.account"], cwd=APP, check=True
+        )
+        return
     if action in ("install", "prepare"):
         prepare(args.tailscale)
     if action in ("install", "stop", "uninstall"):
