@@ -261,6 +261,54 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
         return self.rt.speaker
 
+    async def test_reply_volume_persists_without_resetting_the_listener(self):
+        bot = await self.connect()
+        listener = self.rt.listener
+        assistant = bot._chatbot_for("小欧 小欧")
+        self.assertIsNone(self.cfg.public()["ai_volume"])
+        original = self.path.read_bytes()
+        for bad in (True, False, -1, 101, 1.5, "30", []):
+            data = {**self.cfg.public(), "action": "settings", "ai_volume": bad}
+            await self.post("save", data, 400)
+        self.assertEqual(self.path.read_bytes(), original)
+        for volume in (0, 37, 100, None):
+            data = {**self.cfg.public(), "action": "settings", "ai_volume": volume}
+            saved = await self.post("save", data)
+            self.assertEqual(saved["settings"]["ai_volume"], volume)
+            self.assertEqual(bot.config.ai_volume, volume)
+            self.assertEqual(Settings(self.path, self.ring).config().ai_volume, volume)
+            self.assertIs(self.rt.listener, listener)
+            self.assertIs(bot._chatbot_for("小欧 小欧"), assistant)
+            self.assertFalse(bot.mi_session.closed)
+            if volume == 37:
+                legacy = {**self.cfg.public(), "action": "settings"}
+                del legacy["ai_volume"]
+                saved = await self.post("save", legacy)
+                self.assertEqual(saved["settings"]["ai_volume"], 37)
+
+    async def test_silent_voice_answer_is_still_recorded(self):
+        await self.post(
+            "save", {**self.cfg.public(), "action": "settings", "ai_volume": 0}
+        )
+        bot = await self.connect()
+        bot.stop_if_xiaoai_is_playing = AsyncMock()
+        bot.do_tts = AsyncMock()
+        bot.speak = AsyncMock()
+        reply = httpx2.Response(
+            200,
+            json={"choices": [{"message": {"role": "assistant", "content": "收到"}}]},
+        )
+        with patch.object(
+            httpx2.AsyncHTTPTransport, "handle_async_request", return_value=reply
+        ):
+            await bot.last_record.put({"query": "小弟小弟，问好"})
+            async with asyncio.timeout(3):
+                while not self.store.summary()["voice"]:
+                    await asyncio.sleep(0.01)
+        self.assertEqual(self.store.history()["items"][0]["answer"], "收到")
+        bot.do_tts.assert_not_awaited()
+        bot.speak.assert_not_awaited()
+
     async def test_pause_and_reconfigure_do_not_leak_pollers(self):
         bot = await self.connect()
         old = self.rt.listener

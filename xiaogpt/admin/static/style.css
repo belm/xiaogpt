@@ -194,7 +194,12 @@ textarea {resize:vertical}
 .setting input::before {content:"";display:block;width:17px;height:17px;border-radius:100%;background:white;transition:transform .2s;box-shadow:0 1px 2px #1113}
 .setting input:checked {background:#00957c}
 .setting input:checked::before {transform:translateX(16px)}
-.retention select {min-width:132px}
+.retention select,.volume-setting select {min-width:132px}
+#volume-controls:not([hidden]) {display:flex;align-items:center;gap:12px;background:var(--soft);border-radius:12px;padding:10px 14px;margin:0 0 18px}
+#volume-controls .tool {background:var(--surface);border:1px solid var(--line);color:var(--text);border-radius:50%}
+#volume-controls .tool:hover {color:var(--brand);border-color:var(--brand)}
+#ai-volume {margin:0;min-width:0;flex:1;padding:0;height:34px;border:0;accent-color:var(--brand);background:transparent;cursor:pointer}
+#volume-value {min-width:62px;text-align:center;background:var(--tint);color:var(--brand);font-variant-numeric:tabular-nums;font-weight:650;padding:5px 8px;border-radius:9px}
 .form-end {margin-top:10px;padding-top:22px;border-top:1px solid var(--line)}
 .event {display:flex;align-items:center;gap:24px;padding:18px 23px;color:var(--text);border-bottom:1px solid var(--line)}
 .event:last-child {border-bottom:0}
@@ -313,6 +318,10 @@ dialog::backdrop,.backdrop {background:#0b1d2f63;backdrop-filter:blur(4px)}
   .form-grid {grid-template-columns:1fr;gap:12px}
   .form-end,.retention {flex-wrap:wrap}
   .retention {gap:12px}
+  .volume-setting {align-items:flex-start;gap:10px}
+  .volume-setting select {min-width:114px}
+  #volume-controls:not([hidden]) {gap:7px;padding:9px}
+  #volume-value {min-width:50px;padding-inline:4px}
   .profile,.inset {padding:17px}
   .profile dl {grid-template-columns:77px 1fr}
   #health .spacer {min-width:100%}

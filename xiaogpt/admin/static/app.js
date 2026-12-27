@@ -164,17 +164,39 @@ async function recognize(form){
 const input=(name,label,value,attrs="")=>`<label class="field">${label}<input name="${name}" value="${esc(value)}" ${attrs}></label>`;
 const toggle=(name,label,desc)=>`<label class="setting"><span><b>${label}</b><small>${desc}</small></span><input type="checkbox" role="switch" name="${name}" ${state.settings[name]?"checked":""}></label>`;
 const saveButton=text=>`<button class="btn primary" type="submit">${i("check",17)}${text}</button>`;
+function volumeHint(value){
+  if(value===null)return "提示和回答都使用音箱当前音量。";
+  if(value===0)return "仅生成文字回答，跳过 AI 提示和语音播报。";
+  return "所有助手的提示和回答共用。播完恢复原音量，中途手动调整会保留。";
+}
+function updateVolume(){
+  const slider=$("#ai-volume"), follow=$("#volume-mode").value==="follow";
+  $("#volume-controls").hidden=follow;
+  slider.disabled=follow;
+  slider.setAttribute("aria-valuetext",slider.value+"%");
+  $("#volume-value").value=slider.value+"%";
+  $("#volume-hint").textContent=volumeHint(follow?null:slider.valueAsNumber);
+}
 function settings(){
-  const s=state.settings;
+  const s=state.settings, follow=s.ai_volume==null, level=follow?30:s.ai_volume;
   return title()+`<div class="panel inset" id="health"></div><form class="panel inset" id="settings">
     <input type="hidden" name="revision" value="${s.revision}"><h2>设备与播报</h2>
     <div class="form-grid">${input("hardware","硬件型号",s.hardware,"required maxlength=32") }${input("did","设备 DID",s.did,"required inputmode=numeric maxlength=32")}</div>
+    <div class="setting volume-setting"><label for="volume-mode"><b>AI 回答音量</b>
+      <small id="volume-hint">${volumeHint(s.ai_volume??null)}</small></label>
+      <select id="volume-mode" aria-controls="volume-controls">${options({follow:"跟随音箱",custom:"自定义"},follow?"follow":"custom")}</select></div>
+    <div id="volume-controls" ${follow?"hidden":""}>
+      ${tool("quieter","音量减一","minus")}
+      <input type="range" name="ai_volume" id="ai-volume" min="0" max="100" step="1" value="${esc(level)}" aria-label="AI 播报音量" aria-valuetext="${esc(level)}%" aria-describedby="volume-hint" ${follow?"disabled":""}>
+      ${tool("louder","音量加一","plus")}
+      <output id="volume-value" for="ai-volume">${esc(level)}%</output>
+    </div>
     ${toggle("mute_xiaoai","打断小爱原生回答","只在匹配助手触发词时暂停小爱的回答。")}
     ${toggle("stream","流式回答","模型生成完整句子后逐句播报。")}
     ${toggle("use_command","使用 MIoT 指令播报","关闭时使用小米原生语音接口，建议 OH2P 保持关闭。")}
     <div class="setting retention"><label for="days"><b>对话记录保留时间</b><small>保存在本机。缩短期限会删除更早的记录，关闭记录保留已有内容。</small></label>
     <select id="days" name="days">${options({0:"不再记录",7:"7 天",30:"30 天",90:"90 天",365:"365 天"},s.days)}</select></div>
-    <div class="form-end"><span class="muted">保存后会重新连接音箱并清空临时上下文</span>${saveButton("保存设置")}</div></form>`;
+    <div class="form-end"><span class="muted">只改音量会从下次提问生效。修改其他设置会重新连接音箱并清空临时上下文。</span>${saveButton("保存设置")}</div></form>`;
 }
 function render(force=false){
   if(!state)return;
@@ -306,6 +328,7 @@ function help(){
     <h3>如何唤醒助手</h3><p>先用「小爱同学」唤醒音箱，再说助手的触发词和问题。每轮提问都需要触发词。</p>
     ${p.map(m=>`<p class="example">小爱同学，${esc(m.keyword.replaceAll(" ",""))}，请介绍一下自己。</p>`).join("")}
     <h3>小爱听错了字怎么办</h3><p>在「语音助手」页测试小爱识别出的文字。自动模式对连续说两遍、每遍至少两个汉字的触发词启用同音匹配。触发词可以连读，也可以停顿。其他读音可另加别名。</p>
+    <h3>如何调整回答音量</h3><p>在「服务设置」里将「AI 回答音量」改为「自定义」，调节后保存。所有助手共用该设置，播完会恢复原音量。设为 0% 时仍会生成回答，但不会播报 AI 提示和回答。</p>
     <h3>如何管理服务</h3><p>Mac 登录后，XiaoGPT 会在后台启动。关闭网页不会停止监听。暂停状态会保留，要再次接收语音请点「恢复监听」。小米登录失效时，在项目目录运行「重新登录小米.command」。</p>
     <h3>记录与隐私</h3><p>只有匹配助手的语音和后台文字会话会保存在本机。模型请求发送至配置的接口，普通小爱指令不保存。每个助手分别保留最近五轮临时上下文，删除记录不清除当前模型上下文。</p></div>`);
 }
@@ -334,6 +357,8 @@ async function action(btn){
       shell();break;
     case "help":help();break;
     case "reload":await refresh(true);break;
+    case "quieter":$("#ai-volume").stepDown();updateVolume();break;
+    case "louder":$("#ai-volume").stepUp();updateVolume();break;
     case "control":{
       const data=await api("control",{action:id});
       refreshSeq++;accept(data);
@@ -386,6 +411,7 @@ document.addEventListener("submit",async e=>{
     const data=Object.fromEntries(new FormData(f));
     if(kind==="settings"){
       f.querySelectorAll("input[type=checkbox]").forEach(el=>data[el.name]=el.checked);
+      data.ai_volume=$("#volume-mode").value==="follow"?null:f.elements.ai_volume.valueAsNumber;
       data.days=Number(data.days);
       if(data.days>0&&(!state.settings.days||data.days<state.settings.days)&&!confirm("较早的本地对话将按新期限删除，确定继续？"))return;
     }
@@ -399,12 +425,14 @@ document.addEventListener("keydown",e=>{
   }
 });
 document.addEventListener("input",e=>{
+  if(e.target.id==="ai-volume")updateVolume();
   if(e.target.matches("#recognize input"))$("#recognize output").replaceChildren();
   if(e.target.id==="search"){
     clearTimeout(filterTimer);filterTimer=setTimeout(()=>history().catch(fail),230);
   }
 });
 document.addEventListener("change",e=>{
+  if(e.target.id==="volume-mode")updateVolume();
   if(e.target.matches("#source,#who")) history().catch(fail);
   if(e.target.id==="select-model")resetChat();
 });

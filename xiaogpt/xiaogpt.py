@@ -31,7 +31,8 @@ from xiaogpt.config import (
 from xiaogpt.keywords import KeywordMatcher
 from xiaogpt.tts import TTS, MiTTS, TetosFileTTS
 from xiaogpt.tts.live import TetosLiveTTS
-from xiaogpt.utils import detect_language, parse_cookie_string
+from xiaogpt.tts.volume import reply_volume
+from xiaogpt.utils import calculate_tts_elapse, detect_language, parse_cookie_string
 
 EOF = object()
 PASS_TOKEN_KEYS = ("deviceId", "userId", "passToken")
@@ -112,6 +113,7 @@ class MiGPT:
         self.last_record = asyncio.Queue(1)
         # setup logger
         self.log = logging.getLogger("xiaogpt")
+        self.volume_warning = self.log.warning
         self.log.setLevel(logging.DEBUG if config.verbose else logging.INFO)
         if not self.log.handlers:
             self.log.addHandler(RichHandler())
@@ -364,6 +366,14 @@ class MiGPT:
                 f"{self.config.tts_command} {value}",
             )
 
+    async def _failure_notice(self, message: str, volume: int | None):
+        if volume == 0:
+            return
+        await self.do_tts(message)
+        if volume is not None:
+            # The voice command returns before the error message finishes.
+            await asyncio.sleep(calculate_tts_elapse(message))
+
     @functools.cached_property
     def tts(self) -> TTS:
         if self.config.tts == "mi":
@@ -505,32 +515,52 @@ class MiGPT:
             else:
                 # waiting for xiaoai speaker done
                 await asyncio.sleep(8)
-            try:
-                chatbot = self._chatbot_for(keyword)
-            except (KeyError, ValueError) as exc:
-                self.log.error("请检查 %s 的模型配置 (%s)", keyword, type(exc).__name__)
-                await self.do_tts("这个助手还没配置好，请检查设置。")
-                continue
-            name = chatbot.config.assistant_name or chatbot.name
-            await self.do_tts(f"正在问{name}，请耐心等待")
-            try:
-                print(
-                    "以下是小爱的回答：",
-                    new_record.get("answers", [])[0].get("tts", {}).get("text"),
-                )
-            except IndexError:
-                print("小爱没回")
-            print(f"以下是 {name} ({chatbot.name}) 的回答：", end="")
-            try:
-                await self.speak(self.ask_gpt(query, chatbot))
-            except Exception as e:
-                print(f"{name} 回答出错 ({type(e).__name__})")
-                await self.do_tts(f"{name}暂时无法回答，请稍后再试。")
-            else:
-                print("回答完毕")
+            volume = self.config.ai_volume
+            async with reply_volume(
+                self.mina_service, self.device_id, volume, self.volume_warning
+            ):
+                try:
+                    chatbot = self._chatbot_for(keyword)
+                except (KeyError, ValueError) as exc:
+                    self.log.error(
+                        "请检查 %s 的模型配置 (%s)", keyword, type(exc).__name__
+                    )
+                    await self._failure_notice(
+                        "这个助手还没配置好，请检查设置。", volume
+                    )
+                    continue
+                await self._answer(query, chatbot, new_record, volume)
             if self.in_conversation:
                 print(f"继续对话，或用 `{self.config.end_conversation}` 结束对话")
                 await self.wakeup_xiaoai()
+
+    async def _answer(
+        self, query: str, chatbot: Chatbot, record: dict, volume: int | None
+    ):
+        name = chatbot.config.assistant_name or chatbot.name
+        if volume != 0:
+            await self.do_tts(f"正在问{name}，请耐心等待")
+        try:
+            print(
+                "以下是小爱的回答：",
+                record.get("answers", [])[0].get("tts", {}).get("text"),
+            )
+        except IndexError:
+            print("小爱没回")
+        print(f"以下是 {name} ({chatbot.name}) 的回答：", end="")
+        try:
+            stream = self.ask_gpt(query, chatbot)
+            if volume == 0:
+                # Still consume the model response for context and local history.
+                async for _ in stream:
+                    pass
+            else:
+                await self.speak(stream)
+        except Exception as e:
+            print(f"{name} 回答出错 ({type(e).__name__})")
+            await self._failure_notice(f"{name}暂时无法回答，请稍后再试。", volume)
+        else:
+            print("回答完毕")
 
     async def speak(self, text_stream: AsyncIterator[str]) -> None:
         first_chunk = await text_stream.__anext__()

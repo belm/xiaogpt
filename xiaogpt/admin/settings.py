@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from xiaogpt.config import Config
+from xiaogpt.config import Config, valid_volume
 from xiaogpt.keywords import KeywordMatcher, alias_list, uses_pinyin
 from .tailnet import bypass_model_proxy
 
@@ -131,6 +131,14 @@ class Settings:
                 keys[base] = ""
         self.keys = keys
 
+    def device_settings(self):
+        return {
+            "hardware": self.raw["hardware"],
+            "did": str(self.raw.get("mi_did", "")),
+            "days": self.raw.get("history_days", 30),
+            **{name: bool(self.raw.get(name)) for name in FLAGS},
+        }
+
     def public(self):
         rows = []
         for pid, kw, item in profiles(self.raw):
@@ -153,10 +161,8 @@ class Settings:
         return {
             "profiles": rows,
             "revision": self.revision,
-            "hardware": self.raw["hardware"],
-            "did": str(self.raw.get("mi_did", "")),
-            "days": self.raw.get("history_days", 30),
-            **{name: bool(self.raw.get(name)) for name in FLAGS},
+            "ai_volume": self.raw.get("ai_volume"),
+            **self.device_settings(),
         }
 
     def recognize(self, query):
@@ -271,6 +277,14 @@ class Settings:
                     raise Invalid("请检查硬件型号和数字设备 DID")
                 if type(data.get("days")) is not int or data["days"] not in RETENTION:
                     raise Invalid("请选择记录保留时间")
+                if "ai_volume" in data:
+                    volume = data["ai_volume"]
+                    if volume is None:
+                        raw.pop("ai_volume", None)
+                    elif valid_volume(volume):
+                        raw["ai_volume"] = volume
+                    else:
+                        raise Invalid("AI 回答音量须为 0 到 100 的整数")
                 raw.update(hardware=hardware, mi_did=did, history_days=data["days"])
                 for name in FLAGS:
                     if type(data.get(name)) is not bool:

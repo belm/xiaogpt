@@ -107,6 +107,7 @@ class Runtime:
         # A heartbeat is a successful Xiaomi conversation poll, not merely a live PID.
         factory = partial(RecordedBot, store=self.store, source="voice")
         bot = self.speaker_cls(self.settings.config(), chatbot_factory=factory)
+        bot.volume_warning = partial(self.store.event, level="error")
         self.speaker = bot
         run = asyncio.create_task(bot.run_forever())
         started = time.time()
@@ -186,7 +187,21 @@ class Runtime:
 
     async def save(self, data):
         async with self.changing, self.chat_lock:
+            previous = self.settings.device_settings()
+            old_volume = self.settings.raw.get("ai_volume")
             if self.settings.save(data):
+                if (
+                    data["action"] == "settings"
+                    and self.settings.device_settings() == previous
+                ):
+                    # The speaker snapshots this setting once per answer.
+                    volume = self.settings.raw.get("ai_volume")
+                    if self.speaker:
+                        self.speaker.config.ai_volume = volume
+                    if volume != old_volume:
+                        label = "跟随音箱" if volume is None else f"{volume}%"
+                        self.store.event(f"AI 回答音量已设为{label}")
+                    return self.snapshot()
                 self.store.days = self.settings.raw.get("history_days", 30)
                 self.store.expire()
                 await self._stop()

@@ -14,6 +14,8 @@ mi_did: ""
 use_command: false
 # 快速停掉小爱自己的回答
 mute_xiaoai: true
+# AI 提示和回答的音量。null 跟随音箱，0 仅生成文字，1 到 100 临时调节并在播完后恢复。
+ai_volume: null
 # 是否打印详细日志
 verbose: false
 # HTTP 代理地址

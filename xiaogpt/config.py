@@ -54,6 +54,10 @@ MI_ASK_SIMULATE_DATA = {
 }
 
 
+def valid_volume(value: object) -> bool:
+    return type(value) is int and 0 <= value <= 100
+
+
 @dataclass
 class Config:
     hardware: str = "LX06"
@@ -81,6 +85,7 @@ class Config:
     change_prompt_keyword: Iterable[str] = CHANGE_PROMPT_KEY_WORD
     prompt: str = PROMPT
     mute_xiaoai: bool = False
+    ai_volume: int | None = None
     cookie: str = ""
     use_command: bool = False
     verbose: int = 0
@@ -94,6 +99,8 @@ class Config:
     gpt_options: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if self.ai_volume is not None and not valid_volume(self.ai_volume):
+            raise ValueError("ai_volume must be null or an integer from 0 to 100")
         if self.proxy:
             validate_proxy(self.proxy)
         if "model" in self.gpt_options:
