@@ -1,0 +1,23 @@
+# 首次安装 Mac 常驻服务时，复制为仓库根目录的 xiao_config.yaml。
+# 填写设备型号和数字 DID，保留引号。单台音箱可先留空 DID，按型号尝试匹配。
+hardware: "LX06"
+mi_did: ""
+tts: mi
+mute_xiaoai: true
+use_command: false
+stream: true
+
+# 下面的地址和模型只是占位值。安装后在「语音助手」中编辑主助手并填写密钥。
+# 请勿把 API 密钥、小米账号、密码或 Cookie 写进这个文件。
+api_base: "https://api.example.com/v1"
+api_format: chat
+model: "openai:your-model-id"
+assistant_name: "小弟"
+keyword: ["小弟"]
+keyword_match: pinyin
+prompt: "请用自然、简洁的中文回答，适合直接通过音箱播报。"
+
+# 默认每次点名助手。需要时可在「运行概览」一键开启 15 秒追问。
+followup_seconds: 0
+start_conversation: ""
+end_conversation: ""
