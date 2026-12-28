@@ -9,7 +9,7 @@ from pathlib import Path
 
 from xiaogpt.bot import Chatbot
 from xiaogpt.utils import split_sentences
-from xiaogpt.xiaogpt import MiGPT
+from xiaogpt.xiaogpt import MiGPT, XiaomiLoginError
 from .fallback import Reply
 from .learning import Learner, extract
 from .memory import CREDENTIAL, command
@@ -28,6 +28,7 @@ class RecordedBot(Chatbot):
         self.settings = settings
         self.interrupted = interrupted
         self.answered_by = None
+        self.request_profile = config.profile_id
         self.memory = store.memory
         self.privacy = store.privacy
         self.epoch = self.privacy.generation
@@ -148,7 +149,14 @@ class RecordedBot(Chatbot):
 
 
 class Runtime:
-    def __init__(self, settings: Settings, store: Store, *, speaker_cls=MiGPT):
+    def __init__(
+        self,
+        settings: Settings,
+        store: Store,
+        *,
+        speaker_cls=MiGPT,
+        native_notifications=False,
+    ):
         self.settings = settings
         self.store = store
         self.store.days = settings.raw.get("history_days", 30)
@@ -157,6 +165,12 @@ class Runtime:
         self.learner = Learner(store, settings)
         self.learning_task = None
         self.planner_task = None
+        self.health = store.health
+        self.native_notifications = native_notifications
+        self.health_task = None
+        self.health.configure(
+            native_notifications and settings.raw.get("health_notifications", True)
+        )
         self.speaker_cls = speaker_cls
         self.started = time.time()
         self.listener = None
@@ -177,6 +191,7 @@ class Runtime:
                 if time.time() - last < 35 or not self.speaker.polling_event.is_set()
                 else "unstable"
             )
+        settings = self.settings.public()
         return {
             "state": state,
             "error": self.error,
@@ -186,13 +201,17 @@ class Runtime:
             "connected": self.connected_at,
             "paused": self.store.paused,
             "private": self.store.private,
+            "followup": self.speaker.followup_status() if self.speaker else None,
+            "alerts": self.health.public(settings["profiles"]),
             "stats": self.store.summary(),
             "recent": self.store.history(limit=5)["items"],
-            "settings": self.settings.public(),
+            "settings": settings,
             "sharing": self.store.memory.summary(),
         }
 
     def start(self):
+        if self.native_notifications and self.health_task is None:
+            self.health_task = asyncio.create_task(self.health.run())
         if self.learning_task is None:
             self.learning_task = asyncio.create_task(self.learner.run())
         if self.planner_task is None:
@@ -217,8 +236,10 @@ class Runtime:
         bot = self.speaker_cls(self.settings.config(), chatbot_factory=factory)
         bot.volume_warning = partial(self.store.event, level="error")
         bot.voice_event = self.store.metrics.voice_event
+        bot.model_failed = partial(self.health.report, "model", True)
         bot.allow_implicit = lambda: not self.store.private and not self.store.paused
         self.speaker = bot
+        self.store.privacy.on_enable = bot.end_followup
         run = asyncio.create_task(bot.run_forever())
         started = time.time()
         try:
@@ -229,6 +250,8 @@ class Runtime:
                     raise ConnectionError
                 if bot.last_poll_at and not self.connected_at:
                     self.connected_at = bot.last_poll_at
+                    self.health.report("listener", False)
+                    self.health.report("login", False)
                     self.store.event("已连接小米音箱，开始监听")
                 if time.time() - (bot.last_poll_at or started) > 90 and (
                     not bot.last_poll_at or bot.polling_event.is_set()
@@ -238,6 +261,7 @@ class Runtime:
             run.cancel()
             await asyncio.gather(run, return_exceptions=True)
             await bot.close()
+            self.store.privacy.on_enable = None
             self.speaker = None
 
     async def _supervise(self):
@@ -255,10 +279,17 @@ class Runtime:
                 if isinstance(exc, Invalid):
                     self.error = str(exc)
                     self.settings.reload_keys()
-                elif not (Path.home() / ".mi.token").is_file():
-                    self.error = "未检测到小米登录凭据，请重新登录"
+                    self.health.report("model", True, "main")
+                elif (
+                    isinstance(exc, XiaomiLoginError)
+                    or not (Path.home() / ".mi.token").is_file()
+                ):
+                    self.error = "小米登录未通过，请在 Mac 上重新登录"
+                    self.health.clear("listener")
+                    self.health.report("login", True)
                 else:
                     self.error = f"连接中断，{delay} 秒后重试（{type(exc).__name__}）"
+                    self.health.report("listener", True)
                 self.store.event(self.error, "error")
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 60)
@@ -282,6 +313,8 @@ class Runtime:
         async with self.changing:
             await self._stop()
             self.store.paused = action == "pause"
+            if self.store.paused:
+                self.health.clear("listener", "login")
             if not self.store.paused:
                 self.settings.reload_keys()
             self.store.event(
@@ -303,6 +336,23 @@ class Runtime:
             previous = self.settings.device_settings()
             old_volume = self.settings.raw.get("ai_volume")
             if self.settings.save(data):
+                self.health.configure(
+                    self.native_notifications
+                    and self.settings.raw.get("health_notifications", True)
+                )
+                if data["action"] in ("memory_model", "restore"):
+                    self.health.clear("memory")
+                if data["action"] in ("delete", "profile", "restore"):
+                    self.health.clear("model")
+                if data["action"] == "followup":
+                    seconds = self.settings.raw["followup_seconds"]
+                    if self.speaker:
+                        self.speaker.end_followup()
+                        self.speaker.config.followup_seconds = seconds
+                    self.store.event(
+                        "已开启 15 秒连续追问" if seconds else "已关闭连续追问"
+                    )
+                    return self.snapshot()
                 if data["action"] == "fallback":
                     self.store.event("已更新备用助手授权")
                     return self.snapshot()
@@ -344,7 +394,9 @@ class Runtime:
         return self.snapshot()
 
     async def close(self):
-        tasks = [t for t in (self.learning_task, self.planner_task) if t]
+        tasks = [
+            t for t in (self.learning_task, self.planner_task, self.health_task) if t
+        ]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -358,8 +410,14 @@ class Runtime:
     async def chat_reply(self, pid, question, reset):
         async with self.chat_lock:
             if pid not in self.web_bots:
+                try:
+                    config = self.settings.for_profile(pid)
+                except ValueError:
+                    if any(p["id"] == pid for p in self.settings.public()["profiles"]):
+                        self.health.report("model", True, pid)
+                    raise
                 bot = RecordedBot(
-                    self.settings.for_profile(pid),
+                    config,
                     store=self.store,
                     source="web",
                     settings=self.settings,
@@ -370,15 +428,19 @@ class Runtime:
                 bot.history.clear()
                 if self.store.memory.active(bot.config):
                     self.store.memory.clear("web")
-            async with asyncio.timeout(75):
-                answer = await bot.ask(question, **bot.config.gpt_options)
-                result = {"answer": answer}
-                target = bot.answered_by
-                if target and target.profile_id != pid:
-                    result["fallback"] = (
-                        target.assistant_name or target.model.split(":", 1)[1]
-                    )
-                return result
+            try:
+                async with asyncio.timeout(75):
+                    answer = await bot.ask(question, **bot.config.gpt_options)
+            except TimeoutError:
+                self.health.report("model", True, bot.request_profile)
+                raise
+            result = {"answer": answer}
+            target = bot.answered_by
+            if target and target.profile_id != pid:
+                result["fallback"] = (
+                    target.assistant_name or target.model.split(":", 1)[1]
+                )
+            return result
 
     async def test(self, data):
         config = self.settings.test_config(data)

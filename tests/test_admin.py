@@ -365,6 +365,20 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
                 saved = await self.post("save", legacy)
                 self.assertEqual(saved["settings"]["ai_volume"], 37)
 
+    async def test_quick_followup_works_without_restarting_listener(self):
+        bot = await self.connect()
+        for seconds in (15, 0):
+            data = dict(revision=self.cfg.revision, action="followup", seconds=seconds)
+            await self.post("save", {**data, "seconds": True}, 400)
+            result = await self.post("save", data)
+            self.assertIs(bot, self.rt.speaker)
+            self.assertEqual(result["settings"]["followup_seconds"], seconds)
+            self.assertEqual(bot.config.followup_seconds, seconds)
+            self.assertFalse(result["followup"]["active"])
+            if seconds:
+                bot._followup.open("小欧", 15)
+            await self.post("save", data, 400)
+
     async def test_silent_voice_answer_is_still_recorded(self):
         await self.post(
             "save", {**self.cfg.public(), "action": "settings", "ai_volume": 0}

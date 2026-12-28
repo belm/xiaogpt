@@ -78,7 +78,7 @@ function tick(){
   $("#uptime").textContent=(n>=86400?Math.floor(n/86400)+" 天 ":"")+[Math.floor(n/3600)%24,Math.floor(n/60)%60,n%60].map(pad).join(":");
 }
 function overview(){
-  return title(newChat())+`<section class="summary panel"><div class="hero">
+  return title(newChat())+`<div id="alerts" role="status"></div><section class="summary panel"><div class="hero">
     <canvas id="wave" aria-hidden="true"></canvas><div class="hero-body" id="speaker"></div></div><div id="stats"></div></section>
     <div class="overview-grid">
     <section class="panel"><div class="panel-title"><h2>最近对话</h2><a href="#history">查看全部 ${i("arrow",15)}</a></div><div id="recent"></div></section>
@@ -86,7 +86,7 @@ function overview(){
       ${state.settings.profiles.map(p=>`<button class="assistant" data-act="edit" data-id="${esc(p.id)}">
         ${logo(p.model)}<div class="assistant-info"><b>${esc(p.name)}</b><small title="${esc(p.model)}">${esc(p.model)}</small>
         <span class="tag">${i("sound",14)}${esc(p.keyword.replaceAll(" ",""))}</span></div>${i("right",16)}</button>`).join("")}
-        <div class="hint">${i("bulb",17)}<span>先说「小爱同学」，再说触发词和问题。</span></div></section>
+        <div id="quick-voice"></div></section>
     </div>`;
 }
 function patch(selector,html){
@@ -94,6 +94,18 @@ function patch(selector,html){
   if(node&&node._html!==html){node.innerHTML=html;node._html=html;}
 }
 function renderStatus(){
+  const seconds=state.settings.followup_seconds, wake=state.followup;
+  const last=wake?.last;
+  const followLabel=state.private?"隐私中 · 暂停追问":wake?.active?"等待追问":seconds?"已开启 · "+seconds+" 秒":"已关闭";
+  const followHint=seconds?"说「结束对话」退出，点名可换助手。":"开启后音箱会尝试再次唤醒，附近人的话也可能发给模型。";
+  const quick=`<div class="voice-quick"><div class="row wrap"><b>连续追问</b><small class="${seconds&&!state.private?"good":""}">${followLabel}</small>
+    <div class="spacer"></div>${act("followup",seconds?"关闭追问":"开启 15 秒追问",null,"subtle")}</div>
+    <small>${followHint}</small>
+    ${last&&seconds?`<small class="${last.confirmed?"":"danger"}">${date(last.at)} · ${last.confirmed?"音箱已确认唤醒指令":"音箱未确认唤醒，请继续点名"}</small>`:""}</div>`;
+  patch("#quick-voice",quick);
+  patch("#alerts",(state.alerts||[]).map(a=>`<div class="issue panel row wrap">${i("pulse",20)}
+    <div class="grow"><b>${esc(a.title)}${a.assistant?" · "+esc(a.assistant):""}</b><small>${esc(a.hint)}</small></div>
+    <time>${date(a.since)} 起</time><a class="row" href="#${a.kind==="memory"?"memory":a.kind==="model"?"models":"events"}">查看${i("right",14)}</a></div>`).join(""));
   patch("#privacy",state.private?act("privacy","隐私中","lock","subtle"):tool("privacy","开启隐私模式","lock"));
   const status=offline?"offline":state.state;
   const paused=state.paused;
@@ -111,7 +123,7 @@ function renderStatus(){
     +metric("success","回答成功率",s.total?Math.round(s.success/s.total*100):"—","%","orange"));
   patch("#recent",state.recent.length?state.recent.map(row).join(""):empty("还没有对话","向音箱提问，或从后台开始新对话",true));
   patch("#health",`<div class="row wrap"><h2>音箱监听</h2>${badge}<div class="spacer"></div>${actions}</div>
-    <p class="muted">${esc(state.error|| (state.last_poll?"上次成功获取小米会话 · "+date(state.last_poll,true):"暂无会话同步记录"))}</p>`);
+    <p class="muted">${esc(state.error|| (state.last_poll?"上次成功获取小米会话 · "+date(state.last_poll,true):"暂无会话同步记录"))}</p>${quick}`);
 }
 function empty(label,sub,chat=false){
   return `<div class="empty"><div class="empty-icon">${i("chat",30)}</div><b>${label}</b><span>${sub}</span>${chat?act("new","发起对话","plus","subtle"):""}</div>`;
@@ -355,7 +367,7 @@ function updateVolume(){
 }
 function settings(){
   const s=state.settings, follow=s.ai_volume==null, level=follow?30:s.ai_volume;
-  return title()+`<div class="panel inset" id="health"></div><form class="panel inset" id="settings">
+  return title()+`<div id="alerts" role="status"></div><div class="panel inset" id="health"></div><form class="panel inset" id="settings">
     <input type="hidden" name="revision" value="${s.revision}"><h2>设备与播报</h2>
     <div class="form-grid">${input("hardware","硬件型号",s.hardware,"required maxlength=32") }${input("did","设备 DID",s.did,"required inputmode=numeric maxlength=32")}</div>
     <div class="setting volume-setting"><label for="volume-mode"><b>AI 回答音量</b>
@@ -382,7 +394,7 @@ function render(force=false){
   if(changed||force||(lastConfig!==cfg&&key!=="settings")){
     if(changed){scrollTo(0,0);if(dialog.open)dialog.close();}
     shell();active=key;lastConfig=cfg;
-    view.innerHTML=({home:overview,insights:insightsPage,history:historyView,memory:memoryPage,planner:plannerPage,models,events:()=>title()+`<section id="events" class="panel"></section>`,settings})[key]();
+    view.innerHTML=({home:overview,insights:insightsPage,history:historyView,memory:memoryPage,planner:plannerPage,models,events:()=>title()+`<div id="alerts" role="status"></div><section id="events" class="panel"></section>`,settings})[key]();
     wave();
     if(key==="history") history().catch(fail);
     if(key==="insights") loadInsights().catch(fail);
@@ -628,6 +640,17 @@ async function action(btn){
       toast(enable?"隐私模式已开启":"已关闭隐私模式");break;
     }
     case "account":await account();break;
+    case "followup":{
+      const form=$("#settings"), revision=form?.elements.revision.value||state.settings.revision;
+      const seconds=state.settings.followup_seconds?0:15;
+      const result=await api("save",{action:"followup",revision,seconds});
+      refreshSeq++;accept(result);
+      if(form?.isConnected){
+        form.elements.revision.value=result.settings.revision;
+        form.elements.followup_seconds.value=seconds;
+      }
+      toast(seconds?"已开启 15 秒追问，下次语音回答后生效":"已关闭连续追问");break;
+    }
     case "logout":
       await api("auth",{action:"logout"});
       document.body.replaceChildren();

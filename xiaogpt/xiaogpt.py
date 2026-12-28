@@ -40,6 +40,10 @@ PASS_TOKEN_KEYS = ("deviceId", "userId", "passToken")
 MODEL_TIMEOUT = 75
 
 
+class XiaomiLoginError(ConnectionError):
+    """The speaker API rejected Xiaomi credentials after renewal."""
+
+
 class MiAccount(miservice.MiAccount):
     """Log in again with the last passToken before falling back to the password.
 
@@ -86,7 +90,9 @@ class MiAccount(miservice.MiAccount):
         await self._load_token()
         if not self.token and self.pass_token:
             self.token = dict(self.pass_token)
-        return await super().login(sid)
+        if not await super().login(sid):
+            raise XiaomiLoginError
+        return True
 
     async def _load_token(self):
         if self.token is None and self.token_store:
@@ -112,6 +118,8 @@ class MiGPT:
         self.in_conversation = False
         self._conversation_keyword = ""
         self._followup = Followup()
+        self.last_wake = None
+        self._wake_epoch = 0
         self._speaking = asyncio.Lock()
         self._stream_queue: asyncio.Queue | None = None
         self._chatbots: dict[str, Chatbot] = {}
@@ -121,6 +129,7 @@ class MiGPT:
         self.log = logging.getLogger("xiaogpt")
         self.volume_warning = self.log.warning
         self.voice_event = None
+        self.model_failed = None
         self.log.setLevel(logging.DEBUG if config.verbose else logging.INFO)
         if not self.log.handlers:
             self.log.addHandler(RichHandler())
@@ -288,6 +297,18 @@ class MiGPT:
         """The console overrides this to check live privacy and pause state."""
         return True
 
+    def end_followup(self):
+        # An in-flight hardware acknowledgement must not re-arm a closed window.
+        self._wake_epoch += 1
+        self.in_conversation = False
+        self._followup.close()
+
+    def followup_status(self):
+        return {
+            "active": self._followup.active and self.allow_implicit(),
+            "last": self.last_wake,
+        }
+
     def _route(self, record: dict | None) -> tuple[str, str, str]:
         query = ((record or {}).get("query") or "").strip()
         match, method = self._matcher.classify(query)
@@ -346,7 +367,16 @@ class MiGPT:
                 )
                 continue
             try:
+                if getattr(r, "status", 0) in (401, 403):
+                    r.release()
+                    if i == 2:
+                        raise XiaomiLoginError
+                    if i == 1:
+                        await self._retry()
+                    continue
                 data = await r.json()
+            except XiaomiLoginError:
+                raise
             except Exception:
                 self.log.warning("get latest ask from xiaoai error, retry")
                 if i == 1:
@@ -537,13 +567,19 @@ class MiGPT:
     async def _try_wake(self) -> bool:
         if not self.allow_implicit():
             return False
+        epoch = self._wake_epoch
+        confirmed = False
         try:
             async with asyncio.timeout(5):
                 result = await self.wakeup_xiaoai()
-            if type(result) is int and result == 0:
-                return self.allow_implicit()
+            confirmed = type(result) is int and result == 0
         except Exception:
             pass
+        if epoch != self._wake_epoch or not self.allow_implicit():
+            return False
+        self.last_wake = {"at": time.time(), "confirmed": confirmed}
+        if confirmed:
+            return self.last_record.empty()
         self.volume_warning("音箱未确认主动唤醒，请继续使用助手触发词")
         return False
 
@@ -575,6 +611,7 @@ class MiGPT:
                 await self._handle_record(new_record)
 
     async def _handle_record(self, record: dict):
+        epoch = self._wake_epoch
         if not self.allow_implicit():
             self.in_conversation = False
             self._followup.close()
@@ -617,6 +654,12 @@ class MiGPT:
                 chatbot = self._chatbot_for(keyword)
             except (KeyError, ValueError) as exc:
                 self.log.error("请检查 %s 的模型配置 (%s)", keyword, type(exc).__name__)
+                if self.model_failed:
+                    self.model_failed(
+                        self.config.keyword_models.get(keyword, {}).get(
+                            "api_key_env", "main"
+                        )
+                    )
                 await self._failure_notice("这个助手还没配置好，请检查设置。", volume)
                 return
             local = getattr(chatbot, "is_local_command", None)
@@ -632,6 +675,8 @@ class MiGPT:
             answered = await self._answer(query, chatbot, record, volume, command)
         if (
             not answered
+            or epoch != self._wake_epoch
+            or is_stop(query, end)
             or not getattr(chatbot, "allow_followup", True)
             or not self.last_record.empty()
         ):
@@ -715,6 +760,10 @@ class MiGPT:
                 self.volume_warning("AI 语音播报失败，请检查音箱和播报设置")
             else:
                 status = "timeout" if isinstance(exc, TimeoutError) else "model_error"
+                if status == "timeout" and self.model_failed:
+                    self.model_failed(
+                        getattr(chatbot, "request_profile", chatbot.config.profile_id)
+                    )
                 self.volume_warning(
                     "语音模型请求超时" if status == "timeout" else "语音模型请求失败"
                 )

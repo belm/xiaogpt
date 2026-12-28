@@ -59,13 +59,22 @@ def valid_volume(value: object) -> bool:
     return type(value) is int and 0 <= value <= 100
 
 
-def validate_voice(followup_seconds, notice_delay_ms, wake_diagnostics, quiet_hours):
+def validate_voice(
+    followup_seconds,
+    notice_delay_ms,
+    wake_diagnostics,
+    quiet_hours,
+    brief_voice=True,
+    health_notifications=True,
+):
     if type(followup_seconds) is not int or not 0 <= followup_seconds <= 120:
         raise ValueError("追问时长须为 0 到 120 秒的整数")
     if type(notice_delay_ms) is not int or not -1 <= notice_delay_ms <= 30000:
         raise ValueError("提示延迟须为 -1 到 30000 毫秒的整数")
     if type(wake_diagnostics) is not bool:
         raise ValueError("请检查唤醒诊断开关")
+    if type(brief_voice) is not bool or type(health_notifications) is not bool:
+        raise ValueError("请检查语音精简和健康通知开关")
     if quiet_hours is not None and (
         not isinstance(quiet_hours, dict)
         or set(quiet_hours) != {"start", "end", "volume"}
@@ -101,6 +110,8 @@ class Config:
     keyword_aliases: list[str] = field(default_factory=list)
     wake_diagnostics: bool = False
     followup_seconds: int = 0
+    brief_voice: bool = True
+    health_notifications: bool = True
     notice_delay_ms: int = 1500
     quiet_hours: dict | None = None
     # Additional triggers select independent models on the same speaker.
@@ -131,6 +142,8 @@ class Config:
             self.notice_delay_ms,
             self.wake_diagnostics,
             self.quiet_hours,
+            self.brief_voice,
+            self.health_notifications,
         )
         if self.ai_volume is not None and not valid_volume(self.ai_volume):
             raise ValueError("ai_volume must be null or an integer from 0 to 100")

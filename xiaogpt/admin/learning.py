@@ -165,6 +165,7 @@ class Learner:
                 await self.process()
             except Exception as exc:
                 logger.error("Memory worker failed (%s)", type(exc).__name__)
+                self.store.health.report("memory", True)
             await asyncio.sleep(15)
 
     def pending(self):
@@ -282,6 +283,7 @@ class Learner:
                     )
                     return
                 if error:
+                    self.store.health.report("memory", True, pid or "")
                     retry = self.failed(ids, batch[0]["attempts"])
                     log.record(
                         batch,
@@ -295,6 +297,7 @@ class Learner:
                     )
                     return
                 actual, quotes = self.apply_changes(notes, changes, batch)
+                self.store.health.report("memory", False, pid or "")
                 habits.observe(self.db, batch)
                 log.record(
                     batch,

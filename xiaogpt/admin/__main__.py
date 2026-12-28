@@ -3,6 +3,7 @@ import asyncio
 import logging
 import os
 import signal
+import sys
 from pathlib import Path
 
 from aiohttp import web
@@ -62,7 +63,8 @@ def main():
     logging.getLogger("miservice").disabled = True
     settings = Settings(args.home / "xiao_config.yaml", Keyring())
     store = Store(args.home / "console.sqlite3")
-    asyncio.run(serve(Runtime(settings, store), args.port, args.tailscale_user))
+    runtime = Runtime(settings, store, native_notifications=sys.platform == "darwin")
+    asyncio.run(serve(runtime, args.port, args.tailscale_user))
 
 
 if __name__ == "__main__":

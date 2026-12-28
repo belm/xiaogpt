@@ -8,6 +8,7 @@ import republic
 from republic.events import TextDelta
 
 from xiaogpt.bot import Chatbot
+from xiaogpt.voice import speech_hint
 from .learning import eligible, token_counts
 from .memory import command
 from .settings import Invalid
@@ -57,11 +58,12 @@ class Reply:
         granted = self._binding(self._approved())
         timeout = FIRST_TEXT_TIMEOUT if granted else None
         try:
-            async with aclosing(
-                self._request(bot, messages, options, streaming, timeout)
-            ) as parts:
-                async for part in parts:
-                    yield part
+            with bot.store.health.track_model(self.config.profile_id):
+                async with aclosing(
+                    self._request(bot, messages, options, streaming, timeout)
+                ) as parts:
+                    async for part in parts:
+                        yield part
             return
         except Exception:
             # Cancellation and generator closure propagate without forwarding.
@@ -77,15 +79,25 @@ class Reply:
         self.fallback_from = bot.config.assistant_name or bot.name
         backup = Chatbot(target)
         try:
-            async with aclosing(
-                self._request(backup, backup._messages(self.query), {}, streaming, None)
-            ) as parts:
-                async for part in parts:
-                    yield part
+            with bot.store.health.track_model(self.config.profile_id):
+                async with aclosing(
+                    self._request(
+                        backup, backup._messages(self.query), {}, streaming, None
+                    )
+                ) as parts:
+                    async for part in parts:
+                        yield part
         finally:
             await backup.close()
 
     async def _request(self, client, messages, options, streaming, timeout):
+        self.bot.request_profile = client.config.profile_id
+        if self.bot.source == "voice" and client.config.brief_voice:
+            hint = speech_hint(self.query)
+            if messages[0].role == "system":
+                messages[0] = republic.system(messages[0].text + "\n" + hint)
+            else:
+                messages.insert(0, republic.system(hint))
         # Keep the service silent, including on private turns. Start the clock
         # on raw text deltas before the speaker buffers complete sentences.
         async with asyncio.timeout(timeout) as deadline:

@@ -81,6 +81,12 @@ class SettingsBackupTests(unittest.TestCase):
         self.assertFalse(self.plan()["skipped"])
         self.assertEqual(self.path.read_bytes(), self.before)
 
+    def test_legacy_backup_preserves_new_switches(self):
+        for name in ("brief_voice", "health_notifications"):
+            self.file["speaker"].pop(name)
+            self.settings.raw[name] = False
+        self.assertFalse(self.plan()["changes"])
+
     def test_preview_and_restore_keep_local_approvals_and_private_identity(self):
         self.file["speaker"].update(
             stream=True,

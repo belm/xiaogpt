@@ -362,6 +362,11 @@ class Settings:
         key = base = ""
         service = SERVICE
         match data.get("action"):
+            case "followup":
+                seconds = data.get("seconds")
+                if type(seconds) is not int or seconds not in (0, 15):
+                    raise Invalid("快捷追问可选择 15 秒或关闭")
+                voice_update(raw, {"followup_seconds": seconds})
             case "restore":
                 from .backup import restore
 

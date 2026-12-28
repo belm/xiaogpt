@@ -30,6 +30,8 @@ SPEAKER = {
     "notice_delay_ms": "等待提示延迟（毫秒）",
     "quiet_hours": "定时音量",
     "wake_diagnostics": "触发诊断",
+    "brief_voice": "精简语音回答",
+    "health_notifications": "Mac 健康通知",
 }
 ASSISTANT = {
     "name": "名称",
@@ -101,7 +103,12 @@ def _validate(payload):
     if payload["schema"] != SCHEMA or not isinstance(items, list) or not items:
         raise Invalid(INVALID)
     speaker = payload["speaker"]
-    _fields(speaker, SPEAKER)
+    # Earlier v1 exports lack both switches. Preserve the local choices on import.
+    legacy = SPEAKER.keys() - {"brief_voice", "health_notifications"}
+    _fields(
+        speaker,
+        legacy if isinstance(speaker, dict) and speaker.keys() == legacy else SPEAKER,
+    )
     if any(type(speaker[k]) is not bool for k in FLAGS) or (
         speaker["ai_volume"] is not None and not valid_volume(speaker["ai_volume"])
     ):
@@ -158,7 +165,7 @@ def _plan(settings, payload):
         changes.append({"label": label, "before": old, "after": new})
         return True
 
-    speaker = payload["speaker"]
+    speaker = original["speaker"] | payload["speaker"]
     for name, label in SPEAKER.items():
         if diff(label, original["speaker"][name], speaker[name]):
             if name in FLAGS or name == "ai_volume":

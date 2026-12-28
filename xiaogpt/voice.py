@@ -8,7 +8,41 @@ from dataclasses import dataclass
 
 from .config import WAKEUP_KEYWORD
 
-STOP_WORDS = {"结束对话", "结束持续对话", "退出对话", "结束追问", "停止对话", "不用了"}
+STOP_WORDS = {
+    "结束对话",
+    "结束持续对话",
+    "退出对话",
+    "结束追问",
+    "停止对话",
+    "不用了",
+    "就这样",
+    "先这样",
+    "不用继续了",
+    "不用了谢谢",
+    "谢谢不用了",
+    "没事了",
+    "再见",
+}
+LONG_FORM = re.compile(
+    r"展开|详细|仔细讲|具体(?:说|讲|解释|怎么)|说清楚|多说|接着讲|继续讲|"
+    r"讲完|从头到尾|一步一步|分步骤|完整|故事|童话|朗读|背诵|逐字|全文|长一点|长篇"
+)
+
+
+def speech_hint(question: str) -> str:
+    style = (
+        "这一轮按要求完整展开，分成适合听的短句，故事要有结尾。"
+        if LONG_FORM.search(question)
+        else "通常只用一两句、约六十个字以内直接回答，先说结论。"
+        "用户要求展开、创作或逐步讲解时按需说完整，保留必要的安全提醒。"
+    )
+    return (
+        "回答将通过音箱播报。"
+        + style
+        + "使用自然口语，避免表格、链接和排版符号，不要例行反问。"
+    )
+
+
 PRIVATE = re.compile(
     r"密码|验证码|密钥|口令|银行卡|身份证|私钥|助记词|手机号|"
     r"sk-[a-z0-9_-]{12,}|(?:api[ _-]?key|password|access[ _-]?token|authorization|cookie|bearer)[\s:=：]|"
@@ -27,7 +61,9 @@ def safe_implicit(text: str) -> bool:
 
 def is_stop(text: str, custom: str) -> bool:
     text = text.strip().rstrip("。！？!?，,、… ").strip()
-    return text in STOP_WORDS or bool(custom and text == custom)
+    return re.sub(r"[，,、\s]", "", text) in STOP_WORDS or bool(
+        custom and text == custom
+    )
 
 
 @dataclass

@@ -42,6 +42,18 @@ class PrivacyTests(unittest.IsolatedAsyncioTestCase):
         mock.start()
         self.addCleanup(mock.stop)
 
+    async def test_speech_style_is_per_request_and_does_not_modify_web(self):
+        await self.bot.ask("黑洞是什么")
+        self.assertIn("一两句", self.sent[-1][0]["content"])
+        await self.bot.ask("展开讲")
+        self.assertIn("完整展开", self.sent[-1][0]["content"])
+        self.assertNotIn("一两句", str(self.sent[-1]))
+        await self.web.ask("讲故事")
+        self.assertNotIn("音箱播报", str(self.sent[-1]))
+        self.bot.config.brief_voice = False
+        await self.bot.ask("详细讲")
+        self.assertNotIn("音箱播报", str(self.sent[-1]))
+
     async def test_private_turn_is_never_shared(self):
         await self.bot.ask("记住我喜欢红色")
         await self.bot.ask("之前的话")

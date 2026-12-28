@@ -2,7 +2,14 @@
 
 from xiaogpt.config import Config, validate_voice
 
-FIELDS = ("followup_seconds", "notice_delay_ms", "wake_diagnostics", "quiet_hours")
+FIELDS = (
+    "followup_seconds",
+    "notice_delay_ms",
+    "wake_diagnostics",
+    "quiet_hours",
+    "brief_voice",
+    "health_notifications",
+)
 
 
 def voice_public(raw):

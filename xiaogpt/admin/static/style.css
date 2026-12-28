@@ -266,6 +266,14 @@ textarea {resize:vertical}
 #health p {margin-top:7px}
 #health .btn {color:var(--text);background:var(--surface);border-color:var(--line)}
 #health .btn:hover {background:var(--soft)}
+.issue {padding:15px 20px;margin-bottom:var(--gap);border-left:4px solid var(--danger)}
+.issue>.ico,.issue b {color:var(--danger)}
+.issue .grow {flex:1 1 210px}
+.issue a {color:var(--brand);gap:3px;font-size:13px}
+.issue small,.voice-quick>small {display:block;line-height:1.6;margin-top:5px}
+.voice-quick {border-top:1px solid var(--line);margin-top:17px;padding-top:17px;font-size:14px}
+#quick-voice .voice-quick {margin:4px 22px 20px}
+.voice-quick .btn {height:32px;padding:0 10px;font-size:13px}
 .form-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 .field {display:flex;flex-direction:column;gap:6px;color:var(--text);font-size:13px;font-weight:530}
 #settings .form-grid {margin:22px 0}

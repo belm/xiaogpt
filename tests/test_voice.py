@@ -47,6 +47,8 @@ class VoiceSettingsTests(unittest.TestCase):
                 followup_seconds=0,
                 notice_delay_ms=1500,
                 wake_diagnostics=False,
+                brief_voice=True,
+                health_notifications=True,
                 quiet_hours=None,
             ),
         )
@@ -59,6 +61,8 @@ class VoiceSettingsTests(unittest.TestCase):
             dict(followup_seconds=-1),
             dict(followup_seconds=121),
             dict(wake_diagnostics="on"),
+            dict(brief_voice=1),
+            dict(health_notifications="0"),
             dict(notice_delay_ms=1.5),
             dict(notice_delay_ms=30001),
             dict(notice_delay_ms=-2),
@@ -147,6 +151,22 @@ class VoiceTests(unittest.IsolatedAsyncioTestCase):
         await self.say("超时")
         self.assertEqual(self.chats, ["小欧"] * 5)
         self.assertNotIn("private", str(self.bot.volume_warning.call_args_list))
+
+    async def test_stop_phrase_and_toggle_during_device_acknowledgement(self):
+        self.bot.config.followup_seconds = 15
+        await self.say("小欧，给我个建议")
+        self.assertTrue(self.bot.followup_status()["last"]["confirmed"])
+        await self.say("谢谢，不用了。")
+        self.assertFalse(self.bot.followup_status()["active"])
+        self.assertEqual(len(self.chats), 1)
+
+        async def delayed():
+            self.bot.end_followup()
+            return 0
+
+        self.bot.wakeup_xiaoai.side_effect = delayed
+        await self.say("小弟，怎么做")
+        self.assertFalse(self.bot.followup_status()["active"])
 
     async def test_old_ambiguous_or_native_requests_disarm_the_window(self):
         self.bot.config.followup_seconds = 10

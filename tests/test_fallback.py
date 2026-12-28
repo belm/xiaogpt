@@ -15,6 +15,7 @@ from xiaogpt.admin.memory import endpoint
 from xiaogpt.admin.runtime import RecordedBot, Runtime
 from xiaogpt.admin.settings import Invalid, Settings
 from xiaogpt.admin.store import Store
+from xiaogpt.voice import speech_hint
 
 if __package__:
     from .test_bot import completion
@@ -165,11 +166,12 @@ class FallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             data["messages"],
             [
-                {"role": "system", "content": "备用提示"},
+                {"role": "system", "content": "备用提示\n" + speech_hint("第二个问题")},
                 {"role": "user", "content": "第二个问题"},
             ],
         )
         self.assertEqual(self.bot.answered_by.profile_id, "OTHER")
+        self.assertEqual(list(self.store.health.active), [("model", "main")])
         row = self.store.history()["items"][0]
         self.assertEqual(
             (row["assistant"], row["model"], row["fallback_from"]),
@@ -179,6 +181,7 @@ class FallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.memory.public()["pending"], 1)
         self.primary = completion
         await self.ask(text="刚才谁回答的呢")
+        self.assertFalse(self.store.health.active)
         self.assertIn("[小欧] ok", str(self.requests[-1]))
         await self.bot.ask("记住我喜欢绿色")
         self.assertIsNone(self.bot.answered_by)

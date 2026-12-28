@@ -69,6 +69,7 @@ class Privacy:
             "SELECT value FROM state WHERE name='private'"
         ).fetchone()
         self.enabled = bool(row and row[0])
+        self.on_enable = None
         self.generation = 0
         self.last = {}
         self.pending = {}
@@ -80,6 +81,8 @@ class Privacy:
             "INSERT OR REPLACE INTO state VALUES ('private',?)", (int(enabled),)
         )
         self.enabled = enabled
+        if enabled and self.on_enable:
+            self.on_enable()
         self.generation += 1
         self.last.clear()
         self.pending.clear()

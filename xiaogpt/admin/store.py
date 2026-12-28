@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .learning import eligible
+from .health import Health
 from .memory import SharedMemory
 from .metrics import Metrics
 from .planner import Planner
@@ -39,6 +40,7 @@ class Store:
                 "ALTER TABLE conversations ADD COLUMN fallback_from TEXT NOT NULL DEFAULT ''"
             )
         self.metrics = Metrics(self)
+        self.health = Health(self)
         self.memory = SharedMemory(self.db)
         self.privacy = Privacy(self)
         self.planner = Planner(self)
