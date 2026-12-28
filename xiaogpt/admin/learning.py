@@ -10,7 +10,7 @@ from itertools import groupby
 import republic
 
 from xiaogpt.bot import Chatbot
-from . import habits
+from . import habits, quality
 from .analysis_log import differences
 from .memory import CREDENTIAL, MAX_NOTE, endpoint
 from .settings import Invalid
@@ -34,11 +34,15 @@ PROMPT = """你只负责整理这台音箱的一份共享长期记忆。输入�
 例如“今晚不喝咖啡”不改变长期偏好，“我已经戒咖啡了”可以更新原来的喝咖啡习惯。
 明确重申同一事实时沿用原 id 和原文，并附本次引用。有明确、持久的纠正时更新原 id，不能新增矛盾条目。
 标为 pinned 的记忆由用户指定，不能改写，也不能添加与它冲突的内容。不确定时跳过。
-只输出 JSON 对象。无变更输出 {"changes":[]}。最多五条。每条 id 为已有记忆的整数 id，
+只输出 JSON 对象。changes 最多五条，无变更时为空数组。每条 id 为已有记忆的整数 id，
 新增时为 0。text 用简短的中文陈述事实，quote 必须逐字摘自新增发言，足以支持这条记忆。
 category 选 fact 基本信息、preference 个人偏好、habit 行为习惯、plan 临时计划、style 回答偏好、topic 近期话题。
 plan 和 topic 如有明确截止日期，在 until 中用 YYYY-MM-DD 表示最后有效日。相对日期要参照 dates 中该轮的日期，写成绝对日期。
-例如 {"changes":[{"id":0,"text":"家里的猫叫豆豆","quote":"我们家的猫叫豆豆","category":"fact"}]}。"""
+未引用的每轮在 skipped 里列出，turn 是本批 new 中从 1 开始的位置。reason 只能从
+question 普通提问、temporary 临时、duplicate 重复、conflict 冲突、uncertain 不确定、
+sensitive 隐私、expired 已过期、irrelevant 无长期价值里选一个英文代码。不要输出分析过程。
+例如 {"changes":[{"id":0,"text":"家里的猫叫豆豆","quote":"我们家的猫叫豆豆","category":"fact"}],
+"skipped":[{"turn":2,"reason":"question"}]}。"""
 
 
 def eligible(question, answer):
@@ -57,6 +61,7 @@ class Proposals(list):
     def __init__(self):
         super().__init__()
         self.metadata = {}
+        self.skipped = {}
         self.usage = None
 
 
@@ -80,10 +85,24 @@ def parse_changes(reply, questions):
     text = reply.strip()
     if text.startswith("```") and text.endswith("```"):
         text = text[3:-3].removeprefix("json").strip()
-    changes = json.loads(text)["changes"]
+    payload = json.loads(text)
+    changes = payload["changes"]
     if not isinstance(changes, list) or len(changes) > BATCH:
         raise ValueError("Invalid memory changes")
     result = Proposals()
+    skipped = payload.get("skipped")
+    if isinstance(skipped, list):
+        for row in skipped[:BATCH]:
+            if not isinstance(row, dict):
+                continue
+            turn, reason = row.get("turn"), row.get("reason")
+            if (
+                type(turn) is int
+                and 1 <= turn <= len(questions)
+                and isinstance(reason, str)
+                and reason in quality.SKIPS
+            ):
+                result.skipped[turn - 1] = "模型判断 · " + quality.SKIPS[reason]
     for item in changes:
         if not isinstance(item, dict):
             continue
@@ -106,6 +125,10 @@ def parse_changes(reply, questions):
             if category not in habits.CATEGORIES:
                 category = habits.classify(note)
             result.metadata[proposal] = category, item.get("until")
+        elif isinstance(quote, str) and len(quote.strip()) >= 2:
+            for i, q in enumerate(questions):
+                if quote in q:
+                    result.skipped[i] = "未通过本机内容校验"
     return result
 
 
@@ -142,9 +165,7 @@ async def extract(config, notes, rows):
             changes = parse_changes(response.text, [r["question"] for r in rows])
         except (ValueError, KeyError, TypeError) as exc:
             raise InvalidResponse(usage) from exc
-        # Only allow targets that existed in this exact input snapshot.
-        editable = {n["id"] for n in data["existing"] if not n["pinned"]}
-        changes[:] = [c for c in changes if c[0] is None or c[0] in editable]
+        # The worker validates target IDs against this snapshot before each write.
         changes.usage = usage
         return changes
     finally:
@@ -165,7 +186,9 @@ class Learner:
                 await self.process()
             except Exception as exc:
                 logger.error("Memory worker failed (%s)", type(exc).__name__)
-                self.store.health.report("memory", True)
+                self.store.health.report("memory", True, None)
+            else:
+                self.store.health.report("memory", False, None)
             await asyncio.sleep(15)
 
     def pending(self):
@@ -296,7 +319,7 @@ class Learner:
                         retry_at=retry,
                     )
                     return
-                actual, quotes = self.apply_changes(notes, changes, batch)
+                actual, quotes, decisions = self.apply_changes(notes, changes, batch)
                 self.store.health.report("memory", False, pid or "")
                 habits.observe(self.db, batch)
                 log.record(
@@ -307,6 +330,7 @@ class Learner:
                     "done",
                     changes=actual,
                     quotes=quotes,
+                    decisions=decisions,
                     usage=usage,
                 )
                 self.finish(ids)
@@ -316,26 +340,48 @@ class Learner:
     def apply_changes(self, notes, changes, batch):
         # Only count quotes supporting a final change, even if a note was edited twice.
         evidence = {}
+        skipped = getattr(changes, "skipped", {})
+        decisions = {
+            r["record_id"]: skipped.get(i, "未写入，模型未提供有效原因")
+            for i, r in enumerate(batch)
+        }
+        editable = {n["id"] for n in notes if not quality.protected(n)}
+
+        def explain(matches, why):
+            for row in matches:
+                decisions[row["record_id"]] = why
+
         for key, text, quote in changes:
+            matches = [r for r in batch if quote in r["question"]]
+            if not matches:
+                continue
+            if key is not None and key not in editable:
+                explain(matches, "目标受保护或已变更")
+                continue
             try:
-                matches = [r for r in batch if quote in r["question"]]
-                if not matches:
-                    continue
                 category, until = getattr(changes, "metadata", {}).get(
                     (key, text, quote), (habits.classify(text), None)
                 )
                 expiry = habits.automatic_expiry(
                     category, until, quote, matches[-1]["created"]
                 )
+                if expiry is not None and expiry <= time.time():
+                    explain(matches, "计划或话题已过期")
+                    continue
+                key, text, why = quality.resolve(self.memory.notes(), key, text, quote)
+                if why:
+                    explain(matches, why)
+                    continue
                 saved = self.memory.save_note(
                     text, "auto", key, category=category, expires=expiry
                 )
-                if saved or any(
-                    n["id"] == key and n["source"] == "auto" and n["text"] == text
-                    for n in notes
-                ):
-                    evidence[text] = quote, matches
-            except Invalid:
+                evidence.setdefault(text, []).append((quote, matches, saved))
+                explain(matches, "本批后续变更已替代该建议")
+            except Invalid as exc:
+                explain(
+                    matches,
+                    "计划或话题已过期" if "过期" in str(exc) else "未通过本机存储校验",
+                )
                 continue
         final = self.memory.notes()
         actual = list(differences(notes, final))
@@ -343,10 +389,13 @@ class Learner:
         for item in final:
             text = item["text"]
             if text in evidence and item["source"] == "auto":
-                quote, matches = evidence[text]
-                self.memory.link_evidence(text, matches)
-                quotes.add(quote)
-        return actual, quotes
+                for quote, matches, saved in evidence[text]:
+                    self.memory.link_evidence(text, matches)
+                    quotes.add(quote)
+                    explain(
+                        matches, "已写入记忆" if saved else "已有相同记忆，补充依据"
+                    )
+        return actual, quotes, decisions
 
     def current(self, ids):
         return ids == [r["record_id"] for r in self.pending()[: len(ids)]]

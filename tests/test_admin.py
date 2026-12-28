@@ -515,6 +515,40 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
             code,
         )
 
+    async def test_preview_and_supporting_notes_only_for_authorized_history(self):
+        await self.share()
+        await self.memory("save", text="晚餐偏好清淡")
+        await self.memory("preview", query=" ", code=400)
+        preview = await self.memory("preview", query="晚饭吃什么")
+        self.assertIn("清淡", preview["hits"][0]["text"])
+        self.assertFalse(self.store.summary()["total"])
+        await self.memory(
+            "configure",
+            members=["main"],
+            rounds=3,
+            extend="yes",
+            settings_revision=self.cfg.revision,
+            code=400,
+        )
+        with patch.object(
+            httpx2.AsyncHTTPTransport,
+            "handle_async_request",
+            return_value=completion({}),
+        ):
+            await self.rt.chat("main", "晚饭吃什么", False)
+        record = self.store.history()["items"][0]["id"]
+        url = "/api/recall?id=" + str(record)
+        self.assertEqual((await self.client.get(url)).status, 403)
+        result = await self.client.get(url, headers=self.headers)
+        self.assertEqual((await result.json())["hits"], preview["hits"])
+        self.assertEqual(
+            (await self.client.get("/api/recall", headers=self.headers)).status, 400
+        )
+        await self.post("delete", dict(id=record))
+        self.assertEqual(
+            await (await self.client.get(url, headers=self.headers)).json(), {}
+        )
+
     async def test_shared_long_term_notes_are_explicit_local_and_persistent(self):
         r = await self.client.get("/api/memory")
         self.assertEqual(r.status, 403)

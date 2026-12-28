@@ -68,7 +68,7 @@ def tailscale_args(enable):
     raise SystemExit("请先启动 Tailscale，并用个人账号登录后重试。")
 
 
-def prepare(tailscale=None):
+def prepare(tailscale=None, semantic=False):
     network = tailscale_args(tailscale)
     APP.mkdir(mode=0o700, parents=True, exist_ok=True)
     APP.chmod(0o700)
@@ -99,6 +99,24 @@ def prepare(tailscale=None):
         ],
         check=True,
     )
+    if semantic:
+        subprocess.run(
+            [
+                UV,
+                "pip",
+                "install",
+                "--only-binary",
+                ":all:",
+                "--python",
+                PYTHON,
+                "onnxruntime==1.32.0",
+                "tokenizers==1.0.1",
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [PYTHON, "-B", ROOT / "xiaogpt/admin/semantic.py"], cwd=APP, check=True
+        )
     shutil.copytree(
         ROOT / "xiaogpt",
         APP / "xiaogpt",
@@ -173,8 +191,13 @@ def main():
         ],
     )
     parser.add_argument("--tailscale", action=argparse.BooleanOptionalAction)
+    parser.add_argument(
+        "--semantic", action="store_true", help="安装本机中文语义检索组件和模型"
+    )
     args = parser.parse_args()
     action = args.action
+    if args.semantic and action not in ("install", "prepare"):
+        parser.error("--semantic 仅用于 install 或 prepare")
     if args.tailscale is not None and action not in ("install", "prepare"):
         parser.error(
             "请使用 install --tailscale 或 install --no-tailscale 切换监听地址"
@@ -185,7 +208,7 @@ def main():
         )
         return
     if action in ("install", "prepare"):
-        prepare(args.tailscale)
+        prepare(args.tailscale, args.semantic)
     if action in ("install", "stop", "uninstall"):
         stop()
     if action == "uninstall":

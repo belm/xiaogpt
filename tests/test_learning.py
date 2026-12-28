@@ -303,3 +303,82 @@ class MemoryWorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(notes), MAX_NOTES)
         self.assertNotIn("偏好 0", notes)
         self.assertIn("固定称呼", notes)
+
+    async def test_duplicate_adds_evidence_and_correction_reuses_id(self):
+        self.memory.save_note("喜欢喝咖啡", "auto")
+        key = self.memory.notes()[0]["id"]
+        for question, note, saved in (
+            ("我喜欢咖啡", "我喜欢咖啡。", "喜欢喝咖啡"),
+            ("我已经戒咖啡了", "不喝咖啡", "不喝咖啡"),
+        ):
+            self.record(question)
+            self.extract.return_value = [(None, note, question)]
+            await self.worker.process()
+            (item,) = self.memory.notes()
+            self.assertEqual(
+                (item["id"], item["text"], item["evidence"]), (key, saved, 1)
+            )
+        self.assertEqual(self.memory.analysis.summary()["items"][0]["updated"], 1)
+
+    async def test_temporary_and_protected_conflicts_are_not_overwritten(self):
+        self.memory.save_note("喜欢喝咖啡", "auto")
+        self.memory.save_note("喜欢吃香菜", "manual")
+        self.record("今天不喝咖啡")
+        self.record("我以后不吃香菜了")
+        self.extract.return_value = [
+            (None, "不喝咖啡", "今天不喝咖啡"),
+            (None, "不吃香菜", "我以后不吃香菜了"),
+        ]
+        await self.worker.process()
+        self.assertEqual(len(self.memory.notes()), 2)
+        latest = self.memory.analysis.summary()["items"][0]
+        inputs = self.memory.analysis.detail(latest["id"])["inputs"]
+        self.assertIn("依据不足", inputs[0]["decision"])
+        self.assertIn("受保护", inputs[1]["decision"])
+        self.assertFalse(latest["added"] or latest["updated"])
+
+    async def test_decisions_are_allowlisted_and_follow_deletion(self):
+        questions = ["天气好吗", "今天我要做什么", "上周看展"]
+        ids = [self.record(q) for q in questions]
+        self.extract.return_value = parse_changes(
+            json.dumps(
+                {
+                    "changes": [
+                        {
+                            "id": 0,
+                            "text": "去看展",
+                            "quote": "看展",
+                            "category": "plan",
+                            "until": "2001-01-01",
+                        }
+                    ],
+                    "skipped": [
+                        {"turn": 1, "reason": "question"},
+                        {"turn": 2, "reason": "untrusted response"},
+                        {"turn": True, "reason": "sensitive"},
+                        {"turn": 2, "reason": ["temporary"]},
+                    ],
+                }
+            ),
+            questions,
+        )
+        await self.worker.process()
+        self.assertFalse(self.memory.notes())
+        run = self.memory.analysis.summary()["items"][0]
+        rows = self.memory.analysis.detail(run["id"])["inputs"]
+        self.assertEqual(rows[0]["decision"], "模型判断 · 普通提问")
+        self.assertIn("未提供", rows[1]["decision"])
+        self.assertIn("过期", rows[2]["decision"])
+        self.assertNotIn("untrusted response", "".join(self.store.db.iterdump()))
+        self.store.delete(ids[2])
+        self.assertFalse(self.memory.analysis.summary()["items"])
+
+    async def test_alert_recovery(self):
+        self.record()
+        self.extract.side_effect = TimeoutError
+        await self.worker.process()
+        self.assertIn(("memory", "main"), self.store.health.active)
+        self.extract.side_effect = None
+        with patch("time.time", return_value=time.time() + 80):
+            await self.worker.process()
+        self.assertFalse(self.store.health.active)

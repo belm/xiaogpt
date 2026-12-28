@@ -22,3 +22,13 @@
   .note-filters,.habit-panel p,.habit-candidate,.review-stats {margin-inline:16px}
   .review-stats {grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+.retrieval {margin:0 22px 15px;font-size:13px;color:var(--brand)}
+.retrieval .btn {font-size:13px;height:32px}
+.retrieval .danger {display:block;margin-top:7px}
+.references,.digest,.recall-results:not(:empty) {width:100%;border:1px solid var(--line);border-radius:12px;padding:14px;background:var(--soft);font-size:14px;color:var(--text);overflow-wrap:anywhere}
+.references summary,.digest summary {cursor:pointer;font-weight:600;line-height:1.65}
+.references small,.digest small {display:block;line-height:1.7;margin-top:6px}
+.hit {border-top:1px solid var(--line);margin-top:10px;padding-top:10px;line-height:1.65}
+.hit small {font-size:12px;color:var(--brand);margin:0}
+.hit p {margin-top:4px;white-space:pre-wrap}
+@media(max-width:650px){.retrieval {margin-inline:16px}}

@@ -68,6 +68,7 @@ class Store:
                 "DELETE FROM conversations WHERE created < ?",
                 (time.time() - 86400 * self.days,),
             )
+            self.memory.prune_context()
         else:
             self.db.execute("DELETE FROM memory_queue")
             self.memory.clear_habits()
@@ -99,6 +100,7 @@ class Store:
         learn=False,
         fallback_from="",
         usage=None,
+        trace=None,
     ):
         if self.days == 0 or self.private:
             return
@@ -120,6 +122,8 @@ class Store:
             ).lastrowid
             if usage is not None:
                 self.db.execute("INSERT INTO chat_usage VALUES (?,?,?)", (key, *usage))
+            if ok and not fallback_from and trace:
+                self.memory.link_context(key, trace)
             if (
                 learn
                 and not fallback_from

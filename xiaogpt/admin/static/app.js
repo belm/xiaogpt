@@ -1,7 +1,7 @@
 import {icon as i,logo} from "./icons.js";
 import {wave} from "./wave.js";
 import {plannerPage,loadPlanner,plannerAction,savePlan} from "./planner.js";
-import {notebook,habitPanel,noteFields,analysisStats,analysisUsage} from "./memory_plus.js";
+import {notebook,habitPanel,noteFields,analysisStats,analysisUsage,retrieval,testRecall,runRecall,showReferences,digestRows} from "./memory_plus.js";
 import {voiceFields,voiceValues} from "./voice.js";
 import {backupPanel,backupAction,restoreSettings} from "./backup.js";
 import {insightsPage,loadInsights,voiceDetails} from "./insights.js";
@@ -94,14 +94,14 @@ function patch(selector,html){
   if(node&&node._html!==html){node.innerHTML=html;node._html=html;}
 }
 function renderStatus(){
-  const seconds=state.settings.followup_seconds, wake=state.followup;
+  const followSeconds=state.settings.followup_seconds, wake=state.followup;
   const last=wake?.last;
-  const followLabel=state.private?"隐私中 · 暂停追问":wake?.active?"等待追问":seconds?"已开启 · "+seconds+" 秒":"已关闭";
-  const followHint=seconds?"说「结束对话」退出，点名可换助手。":"开启后音箱会尝试再次唤醒，附近人的话也可能发给模型。";
-  const quick=`<div class="voice-quick"><div class="row wrap"><b>连续追问</b><small class="${seconds&&!state.private?"good":""}">${followLabel}</small>
-    <div class="spacer"></div>${act("followup",seconds?"关闭追问":"开启 15 秒追问",null,"subtle")}</div>
+  const followLabel=state.private?"隐私中 · 暂停追问":wake?.active?"等待追问":followSeconds?"已开启 · "+followSeconds+" 秒":"已关闭";
+  const followHint=followSeconds?"说「结束对话」退出，点名可换助手。":"开启后音箱会尝试再次唤醒，附近人的话也可能发给模型。";
+  const quick=`<div class="voice-quick"><div class="row wrap"><b>连续追问</b><small class="${followSeconds&&!state.private?"good":""}">${followLabel}</small>
+    <div class="spacer"></div>${act("followup",followSeconds?"关闭追问":"开启 15 秒追问",null,"subtle")}</div>
     <small>${followHint}</small>
-    ${last&&seconds?`<small class="${last.confirmed?"":"danger"}">${date(last.at)} · ${last.confirmed?"音箱已确认唤醒指令":"音箱未确认唤醒，请继续点名"}</small>`:""}</div>`;
+    ${last&&followSeconds?`<small class="${last.confirmed?"":"danger"}">${date(last.at)} · ${last.confirmed?"音箱已确认唤醒指令":"音箱未确认唤醒，请继续点名"}</small>`:""}</div>`;
   patch("#quick-voice",quick);
   patch("#alerts",(state.alerts||[]).map(a=>`<div class="issue panel row wrap">${i("pulse",20)}
     <div class="grow"><b>${esc(a.title)}${a.assistant?" · "+esc(a.assistant):""}</b><small>${esc(a.hint)}</small></div>
@@ -214,7 +214,7 @@ async function analysisDetail(id){
       ${info.inputs.map(t=>`<div class="analysis-source">
         <div class="row wrap"><b>${esc(t.assistant)}</b><span>${sources[t.source]}</span><time>${date(t.created,true)}</time>
         ${done?`<span class="${t.cited?"good":""}">${t.cited?"引用匹配":"未引用"}</span>`:""}</div>
-        <p>${esc(t.question)}</p></div>`).join("")}
+        <p>${esc(t.question)}</p>${t.decision?`<small>${esc(t.decision)}</small>`:""}</div>`).join("")}
     </details></div><div class="dialog-actions">${act("analysis","全部日志","left")}<div class="spacer"></div>${act("close","关闭",null,"primary")}</div>`);
   dialog.scrollTop=0;
 }
@@ -233,19 +233,19 @@ async function loadMemory(){
     people.length?`说「小爱同学，${esc(example)}，记住我喜欢清淡的菜」可以立即保存偏好。`:"可先添加记忆，选中助手后生效。";
   const count=items.reduce((n,item)=>n+Array.from(item.text).length,0);
   const channel=source=>{
-    const rows=recent[source];
+    const rows=recent[source], shorter=data.digests[source].length;
     return `<section class="channel"><div class="row">
       ${i(source==="voice"?"mic":"keyboard",17)}<b>${source==="voice"?"音箱语音":"后台文字"}</b>
       <small>${rounds?rows.length+" / "+rounds+" 轮":"已关闭"}</small><div class="spacer"></div>
       ${rows.length?tool("clear-context","清空"+sources[source]+"上下文","trash",`data-id="${source}"`):""}</div>
       ${rows.length?`<button class="last-turn" data-act="preview-context" data-id="${source}">
-        <span class="grow"><small>上次由${esc(rows.at(-1).assistant)}回答</small>${esc(rows.at(-1).question)}</span>${i("right",16)}</button>`:`<small>${rounds?"暂无可接续的对话":"仅使用长期记忆"}</small>`}
+        <span class="grow"><small>上次由${esc(rows.at(-1).assistant)}回答${shorter?" · 另有 "+shorter+" 轮摘要":""}</small>${esc(rows.at(-1).question)}</span>${i("right",16)}</button>`:`<small>${rounds?"暂无可接续的对话":"仅使用长期记忆"}</small>`}
     </section>`;
   };
   patch("#memory-page",`<section class="panel inset sharing">
     <div class="row wrap"><h2>共享助手</h2><span class="tag">${i(pending?"clock":"spark",15)}${status}</span><div class="spacer"></div>${act("sharing","共享设置","settings")}</div>
     <div class="row wrap">${people.map(p=>`<span class="person">${logo(p.model)}${esc(p.name)}</span>`).join("")||"<small>尚未开启，请先选择共享记忆的助手。</small>"}</div>
-    <p>正常提问时，当前助手的模型接口会收到按需选取的长期记忆${rounds?"和同一入口的最近 "+rounds+" 轮对话":""}。请勿保存敏感信息。</p>
+    <p>正常提问时，当前助手的模型接口会收到按需选取的长期记忆${rounds?"、同一入口的最近 "+rounds+" 轮对话"+(data.extend&&state.settings.days?"和更早对话的摘要":""):""}。请勿保存敏感信息。</p>
     <div class="analyzer">
       <div class="row"><h2>记忆分析模型</h2><div class="spacer"></div>${act("analyzer","配置模型","edit")}</div>
       <div class="row">${analyzer?`${logo(analyzer.model)}<div class="grow"><b>${esc(analyzer.model)}</b>
@@ -256,6 +256,7 @@ async function loadMemory(){
   </section><div class="overview-grid">
     <section class="panel notes"><div class="panel-title wrap"><h2>长期记忆 <small class="count">${items.length} / ${limits.count}</small></h2>
     <small>${count} / ${limits.total} 字</small></div>
+    ${retrieval(data)}
     <div class="hint">${i("bulb",17)}<span>${hint}</span></div>
     ${notebook(data,learning)}
     </section><div class="memory-side"><section class="panel contexts"><div class="panel-title"><h2>最近上下文</h2></div>
@@ -289,14 +290,15 @@ function sharingOptions(){
     ${state.settings.profiles.map(p=>`<label class="member row">${logo(p.model)}<span class="grow"><b>${esc(p.name)}</b><small>${esc(p.base)}</small></span>
     <input type="checkbox" name="members" value="${esc(p.id)}" ${m.members.includes(p.id)?"checked":""}></label>`).join("")}
     <label class="field">每个入口共享的最近对话<select name="rounds">${options({0:"仅共享长期记忆",3:"最近 3 轮",5:"最近 5 轮",10:"最近 10 轮"},m.rounds)}</select></label>
-    <small>保存设置会清空最近上下文，保留长期记忆和历史记录。</small>
+    ${toggle("extend","较早对话摘要","超过所选轮数后，从已记录的对话中摘选重点，一并提供给共享助手。仅保存在内存中。仅共享长期记忆时不生效。",m.extend)}
+    <small>保存设置会清空最近上下文和摘要，保留长期记忆和历史记录。</small>
     ${toggle("automatic","自动整理长期记忆",`共享助手收到的新发言和已有记忆${target}，可能产生额外费用。需开启对话记录。关闭将取消待整理任务。`,m.automatic)}
     <small>自动提炼的内容可更新，空间不足时优先淘汰临期或依据较少的旧自动记忆。手动保存或编辑的内容受保护。</small></div>
     <div class="dialog-actions"><div class="spacer"></div>${saveButton("保存共享设置")}</div></form>`);
 }
 function previewContext(source){
   const rows=memoryData.recent[source];
-  pop(sources[source]+"上下文",`<div class="form-body transcript">${rows.map(r=>`<div class="bubble self">${esc(r.question)}</div><b>${esc(r.assistant)}</b><div class="bubble">${esc(r.answer)}</div>`).join("")}</div>`);
+  pop(sources[source]+"上下文",`<div class="form-body transcript">${digestRows(memoryData.digests[source])}${rows.map(r=>`<div class="bubble self">${esc(r.question)}</div><b>${esc(r.assistant)}</b><div class="bubble">${esc(r.answer)}</div>`).join("")}</div>`);
 }
 async function changeMemory(data,notice){
   await api("memory",data);
@@ -516,8 +518,10 @@ function record(id){
     <div class="bubble self">${esc(msg.question)}</div>
     <div class="row">${logo(msg.model)}<div class="grow"><b>${esc(msg.assistant)}</b><small>${esc(msg.model)}</small></div></div>
     <div class="bubble ${msg.ok?"":"danger"}" id="answer">${esc(msg.answer)}</div>
+    <div class="references" hidden></div>
     </div><div class="dialog-actions wrap">${act("delete","删除记录","trash","danger",`data-id="${msg.id}"`)}<div class="spacer"></div>
     ${act("note-record","提取记忆","memory","",`data-id="${msg.id}"`)}${act("copy","复制回答","copy")}</div>`);
+  if(msg.ok&&!msg.fallback_from)showReferences(id,dialog.querySelector(".references")).catch(fail);
 }
 async function copyAnswer(){
   const answer=$("#answer");
@@ -640,6 +644,7 @@ async function action(btn){
       toast(enable?"隐私模式已开启":"已关闭隐私模式");break;
     }
     case "account":await account();break;
+    case "recall-test":testRecall();break;
     case "followup":{
       const form=$("#settings"), revision=form?.elements.revision.value||state.settings.revision;
       const seconds=state.settings.followup_seconds?0:15;
@@ -736,6 +741,7 @@ document.addEventListener("submit",async e=>{
     if(kind==="backup-restore")return await restoreSettings(f);
     if(kind==="planner-item")return await savePlan(f);
     if(kind==="recognize")return await recognize(f);
+    if(kind==="recall-preview")return await runRecall(f);
     const data=Object.fromEntries(new FormData(f));
     if(kind==="fallback")f.elements.password.value="";
     if(kind==="account"){
@@ -751,6 +757,7 @@ document.addEventListener("submit",async e=>{
       data.members=new FormData(f).getAll("members");
       data.rounds=Number(data.rounds);
       data.automatic=f.elements.automatic.checked;
+      data.extend=f.elements.extend.checked;
       return await changeMemory({...data,action:"configure"},"共享设置已保存");
     }
     if(kind==="settings"){
@@ -772,6 +779,7 @@ document.addEventListener("keydown",e=>{
 document.addEventListener("input",e=>{
   if(e.target.id==="ai-volume")updateVolume();
   if(e.target.matches("#recognize input"))$("#recognize output").replaceChildren();
+  if(e.target.matches("#recall-preview input"))$("#recall-preview .recall-results").replaceChildren();
   if(e.target.id==="search"){
     clearTimeout(filterTimer);filterTimer=setTimeout(()=>history().catch(fail),230);
   }

@@ -58,6 +58,13 @@ class AnalysisLog:
             END;
         """)
         columns = {r["name"] for r in db.execute("PRAGMA table_info(analysis_runs)")}
+        if not any(
+            r["name"] == "decision"
+            for r in db.execute("PRAGMA table_info(analysis_inputs)")
+        ):
+            db.execute(
+                "ALTER TABLE analysis_inputs ADD COLUMN decision TEXT NOT NULL DEFAULT ''"
+            )
         for name, kind in (
             ("kind", "TEXT NOT NULL DEFAULT 'model'"),
             ("input_tokens", "INTEGER"),
@@ -76,6 +83,7 @@ class AnalysisLog:
         *,
         changes=(),
         quotes=(),
+        decisions=None,
         reason="",
         retry_at=None,
         kind="model",
@@ -101,12 +109,13 @@ class AnalysisLog:
             ),
         ).lastrowid
         self.db.executemany(
-            "INSERT INTO analysis_inputs VALUES (?,?,?)",
+            "INSERT INTO analysis_inputs (run_id,record_id,cited,decision) VALUES (?,?,?,?)",
             [
                 (
                     key,
                     r["record_id"],
                     int(kind == "habit" or any(q in r["question"] for q in quotes)),
+                    (decisions or {}).get(r["record_id"], ""),
                 )
                 for r in batch
             ],
@@ -177,7 +186,7 @@ class AnalysisLog:
     def detail(self, key):
         # Resolve questions on demand, never store a second transcript or the reply.
         inputs = self.db.execute(
-            """SELECT c.id,c.created,c.assistant,c.source,c.question,i.cited
+            """SELECT c.id,c.created,c.assistant,c.source,c.question,i.cited,i.decision
                FROM analysis_inputs i JOIN conversations c ON c.id=i.record_id
                WHERE i.run_id=? ORDER BY i.record_id""",
             (key,),

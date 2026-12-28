@@ -123,18 +123,20 @@ def create_app(runtime: Runtime):
             return web.json_response(runtime.store.planner.public())
         if request.path == "/api/memory":
             return web.json_response(runtime.store.memory.public())
-        if request.path == "/api/analysis":
+        if request.path in ("/api/analysis", "/api/recall"):
             log = runtime.store.memory.analysis
-            if "id" not in request.query:
+            if "id" not in request.query and request.path == "/api/analysis":
                 return web.json_response(log.summary())
-            key = request.query["id"]
+            key = request.query.get("id", "")
             if (
                 not key.isascii()
                 or not key.isdigit()
                 or len(key) > 19
                 or not 0 < int(key) < 2**63
             ):
-                raise Invalid("无效的分析日志编号")
+                raise Invalid("无效的记录编号")
+            if request.path == "/api/recall":
+                return web.json_response(runtime.store.memory.references(int(key)))
             return web.json_response(log.detail(int(key)))
         before = request.query.get("before", "0")
         if not before.isascii() or not before.isdigit() or len(before) > 16:
@@ -164,7 +166,12 @@ def create_app(runtime: Runtime):
             case "/api/planner":
                 result = runtime.store.planner.update(data)
             case "/api/memory":
-                result = runtime.store.memory.update(data, runtime.settings)
+                if data.get("action") == "preview":
+                    result = await runtime.store.memory.preview(
+                        field(data, "query", 500, "检索测试")
+                    )
+                else:
+                    result = runtime.store.memory.update(data, runtime.settings)
             case "/api/test":
                 result = {"elapsed": await runtime.test(data)}
             case "/api/recognize":
@@ -213,6 +220,7 @@ def create_app(runtime: Runtime):
         "events",
         "memory",
         "analysis",
+        "recall",
         "backup",
         "metrics",
         "planner",

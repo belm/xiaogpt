@@ -5,6 +5,7 @@ import time
 from collections import Counter
 from datetime import date, datetime, timedelta
 
+from . import quality
 from .analysis_log import differences
 from .settings import Invalid
 
@@ -107,31 +108,74 @@ def _terms(text):
     }
 
 
-def recall(items, query, recent):
-    """Rank locally. A small background set preserves explicit short profiles."""
+def recall_query(query, recent):
     if recent and re.search(
         r"还有|刚才|换一个|那个|这个|然后|接着|再来|呢[？?]?$", query
     ):
         query += "\n" + recent[-1]["question"]
+    return query
+
+
+def recall(items, query, recent, *, scores=None, trace=None):
+    """Mix a few nearest semantic matches with local terms and explicit preferences."""
+    query = recall_query(query, recent)
+    hidden = quality.suppressed(items)
+    items = [n for n in items if n["id"] not in hidden]
+    semantic = dict(
+        sorted(
+            (
+                (key, value)
+                for key, value in (scores or {}).items()
+                if value >= 0.55 and key not in hidden
+            ),
+            key=lambda pair: pair[1],
+            reverse=True,
+        )[:3]
+    )
     terms, related = _terms(query), topics(query)
+    food = re.compile(
+        r"碳水|减肥|减脂|低糖|轻食|少油|吃点|吃什|晚餐|晚饭|午餐|午饭|早餐|早饭|菜谱"
+    )
     plans = bool(re.search(r"计划|日程|安排|明天|后天|下周|本周", query))
     candidates = []
     for index, item in enumerate(items):
         text, kind = item["text"], item["category"]
         pinned = item["source"] != "auto"
-        score = len(_terms(text) & terms) * 4 + len(topics(text) & related) * 6
+        reasons = []
+        common = len(_terms(text) & terms)
+        subjects = len(topics(text) & related)
+        score = common * 4 + subjects * 6
+        if item["id"] in semantic:
+            score += 6 + (semantic[item["id"]] - 0.55) * 22
+            reasons.append("语义相近")
+        if common:
+            reasons.append("词语匹配")
+        if subjects:
+            reasons.append("话题相关")
+        elif food.search(query) and food.search(text):
+            score += 6
+            reasons.append("饮食偏好")
         if kind == "style":
             score += 8
+            reasons.append("回答偏好")
         if kind == "plan" and plans:
             score += 5
+            reasons.append("近期日程")
         if not score and not (pinned and kind in ("fact", "preference") and index < 4):
             continue
-        candidates.append((score + 2 * pinned + min(item["days"], 3), -index, text))
+        candidates.append(
+            (score + 2 * pinned + min(item["days"], 3), -index, item, reasons)
+        )
     selected = []
     budget = RECALL_CHARS
-    for _, _, text in sorted(candidates, reverse=True):
+    for _, _, item, reasons in sorted(candidates, reverse=True):
+        text = item["text"]
         if len(text) <= budget:
             selected.append(text)
+            if trace is not None:
+                trace.append(
+                    (item["id"], item["updated"], " · ".join(reasons) or "常用资料")
+                )
             budget -= len(text)
             if len(selected) == RECALL_COUNT:
                 break

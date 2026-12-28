@@ -15,7 +15,7 @@ export function noteFields(item){
   </div><small>手动保存的记忆受保护。选择保留天数后，从本次保存开始计时，到期自动清除。</small>`;
 }
 
-function note(item){
+function note(item,issue){
   const {id,text,source,category,updated,evidence,days,expires,pattern}=item;
   const origin=pattern?"跨天整理":authors[source];
   const credibility=source==="auto"?confidence[item.confidence]:"已保护";
@@ -24,6 +24,7 @@ function note(item){
       <div class="note-kind row wrap"><span class="tag">${esc(categories[category])}</span>
         <span>${esc(origin)}</span>
         <span class="row">${i(source==="auto"?"pulse":"lock",13)}${esc(credibility)}</span>
+        ${issue?`<span class="danger">${esc(issue)}</span>`:""}
       </div>
       <p>${esc(text)}</p>
       <div class="row wrap note-info">
@@ -46,7 +47,55 @@ export function notebook(data,learning){
   if(!filters.some(([key])=>key===selected))selected="";
   return `<div class="row wrap note-filters" role="group" aria-label="按分类筛选">
     ${filters.map(([key,label,count])=>`<button type="button" data-category="${key}" aria-pressed="${key===selected}">${label} ${count}</button>`).join("")}
-  </div>${items.filter(n=>!selected||n.category===selected).map(note).join("")}`;
+  </div>${items.filter(n=>!selected||n.category===selected).map(n=>note(n,data.review[n.id])).join("")}`;
+}
+
+const engines={ready:"本机语义检索",loading:"语义模型加载中",missing:"本机词语与话题检索",failed:"语义模型不可用，已切换到词语检索"};
+export function retrieval(data){
+  const issues=Object.keys(data.review).length;
+  return `<div class="retrieval">
+    <div class="row wrap">${i("search",17)}<b>${engines[data.semantic]}</b><div class="spacer"></div>
+    <button type="button" class="btn subtle" data-act="recall-test">测试检索</button></div>
+    ${issues?`<small class="danger">有 ${issues} 条记忆可能重复或冲突，已在列表中标注。</small>`:""}
+    </div>`;
+}
+
+function hitRows(hits){
+  return hits.map(h=>`<div class="hit"><small>${esc(h.reason)}</small><p>${esc(h.text)}</p></div>`).join("");
+}
+
+export function testRecall(){
+  pop("测试记忆检索",`<form id="recall-preview"><div class="form-body">
+    <label class="field">模拟提问<input name="query" maxlength="500" required autocomplete="off" placeholder="例如，今晚吃点什么好？"></label>
+    <small>仅在这台 Mac 上匹配长期记忆，不使用近期上下文，不保存测试内容，也不调用聊天模型。</small>
+    <div role="status" class="recall-results"></div></div>
+    <div class="dialog-actions"><div class="spacer"></div><button class="btn primary" type="submit">${i("search",16)}开始检索</button></div></form>`);
+}
+
+export async function runRecall(form){
+  const box=form.querySelector(".recall-results");
+  box.textContent="";
+  const query=form.elements.query.value;
+  const {hits}=await api("memory",{action:"preview",query});
+  if(form.isConnected&&form.elements.query.value===query){
+    box.innerHTML=hits.length?`<b>选中 ${hits.length} 条记忆</b>${hitRows(hits)}`:"没有选中记忆。";
+  }
+}
+
+export async function showReferences(id,node){
+  const data=await api("recall?id="+id);
+  if(!node.isConnected||!data.hits)return;
+  node.hidden=false;
+  node.innerHTML=`<details><summary>本轮上下文 · 近期 ${data.recent} 轮${data.compressed?" · 摘要 "+data.compressed+" 轮":""} · 记忆 ${data.hits.length} 条</summary>
+    <small>以下是当时发给回答模型且仍可查看的记忆。编辑或删除后不再显示原文，模型未必采用每一条。</small>
+    ${hitRows(data.hits)}</details>`;
+}
+
+export function digestRows(rows){
+  if(!rows.length)return "";
+  return `<details class="digest" open><summary>较早对话摘要 · ${rows.length} 轮</summary>
+    <small>本机自动摘选，可能省略细节。清空上下文时一并清除。</small>
+    ${rows.map(r=>`<div class="hit"><b>${esc(r.question)}</b><p>${esc(r.answer)}</p></div>`).join("")}</details>`;
 }
 
 export function habitPanel(data,learning){

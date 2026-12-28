@@ -23,6 +23,7 @@ class Reply:
         self.config = bot.config
         self.fallback_from = ""
         self.usage = None
+        self.trace = {}
 
     def _approved(self):
         bot = self.bot
@@ -54,7 +55,7 @@ class Reply:
 
     async def run(self, options, *, streaming):
         bot = self.bot
-        messages = bot._messages(self.query)
+        messages = await bot.prepare_messages(self.query, self.trace)
         granted = self._binding(self._approved())
         timeout = FIRST_TEXT_TIMEOUT if granted else None
         try:

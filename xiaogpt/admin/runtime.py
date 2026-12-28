@@ -10,6 +10,7 @@ from pathlib import Path
 from xiaogpt.bot import Chatbot
 from xiaogpt.utils import split_sentences
 from xiaogpt.xiaogpt import MiGPT, XiaomiLoginError
+from . import habits, semantic
 from .fallback import Reply
 from .learning import Learner, extract
 from .memory import CREDENTIAL, command
@@ -43,9 +44,22 @@ class RecordedBot(Chatbot):
             or (self.memory.active(self.config) and command(query) is not None)
         )
 
-    def _messages(self, query):
+    async def prepare_messages(self, query, trace):
         if not self.isolated and self.memory.active(self.config):
-            return self.memory.messages(self.config, self.source, query)
+            notes = self.memory.notes()
+            recent = self.memory.recent(self.source)
+            generation = self.memory.generation[self.source]
+            scores = await self.memory.semantic.scores(
+                notes, habits.recall_query(query, recent)
+            )
+            if (
+                generation != self.memory.generation[self.source]
+                or self.epoch != self.privacy.generation
+            ):
+                raise Invalid("对话或隐私设置已变更，请重新提问")
+            return self.memory.messages(
+                self.config, self.source, query, scores=scores, trace=trace
+            )
         return super()._messages(query)
 
     @contextmanager
@@ -102,6 +116,7 @@ class RecordedBot(Chatbot):
                         and destination == self.memory.destination,
                         fallback_from=reply.fallback_from,
                         usage=reply.usage if ok else None,
+                        trace=reply.trace if current else None,
                     )
                 except Exception as exc:
                     logger.error("Failed to save history (%s)", type(exc).__name__)
@@ -164,6 +179,7 @@ class Runtime:
         self.store.memory.reconcile(settings.public()["profiles"])
         self.learner = Learner(store, settings)
         self.learning_task = None
+        self.semantic_task = None
         self.planner_task = None
         self.health = store.health
         self.native_notifications = native_notifications
@@ -209,7 +225,17 @@ class Runtime:
             "sharing": self.store.memory.summary(),
         }
 
+    async def _load_semantic(self):
+        index = self.store.memory.semantic
+        await index.load(self.settings.path.parent / semantic.FOLDER)
+        if index.state == "ready":
+            self.store.event("本机中文语义检索已就绪")
+        elif index.state == "failed":
+            self.store.event("本机语义模型加载失败，已切换到词语检索", "error")
+
     def start(self):
+        if self.semantic_task is None:
+            self.semantic_task = asyncio.create_task(self._load_semantic())
         if self.native_notifications and self.health_task is None:
             self.health_task = asyncio.create_task(self.health.run())
         if self.learning_task is None:
@@ -395,7 +421,14 @@ class Runtime:
 
     async def close(self):
         tasks = [
-            t for t in (self.learning_task, self.planner_task, self.health_task) if t
+            t
+            for t in (
+                self.learning_task,
+                self.planner_task,
+                self.health_task,
+                self.semantic_task,
+            )
+            if t
         ]
         for task in tasks:
             task.cancel()
