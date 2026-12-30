@@ -12,9 +12,10 @@ import httpx2
 import yaml
 from aiohttp.test_utils import TestClient, TestServer
 
+from xiaogpt.admin import magpie
 from xiaogpt.admin.runtime import Runtime
 from xiaogpt.admin.server import create_app
-from xiaogpt.admin.settings import MEMORY_SERVICE, SERVICE, Settings
+from xiaogpt.admin.settings import MEMORY_SERVICE, SEARCH_SERVICE, SERVICE, Settings
 from xiaogpt.admin.store import Store
 from xiaogpt.xiaogpt import MiGPT
 
@@ -154,6 +155,164 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
         result = await self.post("save", {**change, "password": "test-only login"})
         self.assertEqual(result["settings"]["ai_volume"], 42)
 
+    def search_settings(self, **changes):
+        return {
+            "action": "web_search",
+            "revision": self.cfg.revision,
+            "url": "https://magpie.example/mcp",
+            "key": "Bearer sample-search-token",
+            "modes": {"main": "manual", "SECOND_KEY": "auto"},
+            "password": "test-only login",
+            **changes,
+        }
+
+    async def test_search_consent_key_scope_and_sample(self):
+        bot = await self.connect()
+        self.assertEqual(self.cfg.search_mode("main"), "off")
+        await self.post("save", self.search_settings(password=""), 400)
+        await self.post("save", self.search_settings(modes={"main": "auto"}), 400)
+        await self.post(
+            "save",
+            self.search_settings(modes={"main": "auto", "SECOND_KEY": True}),
+            400,
+        )
+        with patch.object(
+            magpie,
+            "search",
+            return_value=magpie.Result("sample", ["https://source.example/"], 70),
+        ) as search:
+            result = await self.post("test", self.search_settings())
+            self.assertEqual(
+                result, {"elapsed": 70, "sources": ["https://source.example/"]}
+            )
+            self.assertIn("博物馆", search.await_args.args[2])
+            self.assertEqual(self.cfg.search_key, "")
+            self.assertFalse(self.store.history()["items"])
+            state = await self.post("save", self.search_settings())
+            self.assertIs(self.rt.speaker, bot)
+            self.assertTrue(state["settings"]["web_search"]["has_key"])
+            self.assertEqual(
+                self.ring.get_password(SEARCH_SERVICE, self.search_settings()["url"]),
+                "sample-search-token",
+            )
+            self.assertEqual(
+                Settings(self.path, self.ring).search_key, "sample-search-token"
+            )
+            self.assertNotIn(
+                "sample-search-token",
+                str(state) + self.path.read_text() + str(self.store.events()),
+            )
+            backup = await self.client.get("/api/backup", headers=self.headers)
+            self.assertNotIn("magpie", await backup.text())
+            for path in ("save", "test"):
+                await self.post(
+                    path,
+                    self.search_settings(key="", url="https://other.example/mcp"),
+                    400,
+                )
+            await self.post("test", self.search_settings(key=""))
+            self.assertEqual(search.await_args.args[1], "sample-search-token")
+            await self.post("control", {"action": "privacy_on"})
+            await self.post("test", self.search_settings(), 400)
+            self.assertEqual(search.await_count, 2)
+
+    async def test_search_web_and_voice_sources_do_not_enter_learning(self):
+        await self.share(automatic=True)
+        await self.memory("save", text="家庭喜欢蓝色")
+        await self.post("save", self.search_settings())
+        bot = await self.connect()
+        answer = magpie.Result("外部文档片段", ["https://museum.example/visit"], 1234)
+        sent = []
+
+        async def respond(_, request):
+            body = json.loads(request.content)
+            sent.append(body["messages"])
+            return completion(body)
+
+        with (
+            patch.object(magpie, "search", return_value=answer) as search,
+            patch.object(httpx2.AsyncHTTPTransport, "handle_async_request", respond),
+        ):
+            self.assertEqual(await self.rt.chat("main", "普通问题", False), "ok")
+            search.assert_not_awaited()
+            result = await self.post(
+                "chat", {"id": "main", "question": "帮我搜一下博物馆开门时间"}
+            )
+            self.assertEqual(result, {"answer": "ok", "search": answer.public()})
+            self.assertEqual(search.await_args.args[2], "博物馆开门时间")
+            self.assertNotIn("普通问题", str(sent[-1]))
+            self.assertNotIn("家庭喜欢蓝色", str(sent[-1]))
+            self.assertNotIn("sample-search-token", str(sent))
+            self.assertIn("外部文档片段", sent[-1][-1]["content"])
+            self.assertNotIn("外部文档片段", sent[-1][0]["content"])
+            message = self.store.history()["items"][0]
+            url = "/api/recall?id=" + str(message["id"])
+            self.assertEqual(
+                await (await self.client.get(url, headers=self.headers)).json(),
+                {"search": answer.public()},
+            )
+            await self.post("delete", {"id": message["id"]})
+            self.assertFalse(self.store.references(message["id"]))
+            voice = bot._chatbot_for("小欧 小欧")
+            parts = [p async for p in voice.ask_stream("今天杭州天气如何")]
+            self.assertTrue(parts)
+            self.assertIn("音箱播报", sent[-1][0]["content"])
+            self.assertEqual(
+                self.store.references(voice.voice_record_id)["search"], answer.public()
+            )
+            self.assertEqual(search.await_count, 2)
+            self.assertEqual(self.store.memory.public()["pending"], 1)
+            self.assertNotIn("外部文档片段", str(list(self.store.db.iterdump())))
+            self.assertNotIn("外部文档片段", str(self.store.memory.recent("voice")))
+            self.store.days = 0
+            result = await self.rt.chat_reply("main", "联网搜索杭州西湖", False)
+            self.assertEqual(result["search"], answer.public())
+            self.assertEqual(
+                self.store.db.execute("SELECT count(*) FROM web_sources").fetchone()[0],
+                1,
+            )
+            self.assertNotIn(
+                "search", await self.rt.chat_reply("main", "普通问题", False)
+            )
+
+    async def test_private_or_local_search_and_failures(self):
+        await self.post("save", self.search_settings())
+        with (
+            patch.object(
+                magpie, "search", side_effect=magpie.SearchError("搜索超时。")
+            ) as search,
+            patch.object(
+                httpx2.AsyncHTTPTransport,
+                "handle_async_request",
+                return_value=completion({}),
+            ) as model,
+        ):
+            for text in (
+                "联网搜索我的家庭住址",
+                "帮我查一下账号",
+                "帮我搜一下 a@example.org",
+                "搜一下密码",
+            ):
+                self.assertIn("隐私", await self.rt.chat("main", text, False))
+            await self.rt.chat("main", "开启隐私模式", False)
+            self.assertIn("隐私", await self.rt.chat("main", "搜一下新闻", False))
+            await self.rt.chat("main", "关闭隐私模式", False)
+            self.assertIn(
+                "已安排", await self.rt.chat("main", "十分钟后提醒我查一下天气", False)
+            )
+            self.assertFalse(self.store.history()["items"])
+            model.assert_not_awaited()
+            await self.rt.chat("main", "今天杭州天气", False)
+            await self.rt.chat("SECOND_KEY", "不要联网，今天杭州天气", False)
+            search.assert_not_awaited()
+            result = await self.rt.chat_reply("main", "帮我搜一下天气", False)
+            self.assertEqual(result, {"answer": "搜索超时。"})
+            self.assertEqual(model.await_count, 2)
+            row = self.store.history()["items"][0]
+            self.assertFalse(row["ok"])
+            self.assertEqual(row["answer"], result["answer"])
+            self.assertFalse(self.store.health.active)
+
     async def test_schedule_from_chat_and_manage_from_console(self):
         answer = await self.post(
             "chat", {"id": "main", "question": "十分钟后提醒我浇花"}
@@ -176,6 +335,7 @@ class ConsoleTests(unittest.IsolatedAsyncioTestCase):
         for path in [
             "/",
             "/app.js",
+            "/web_search.js",
             "/wave.js",
             "/icons.js",
             "/mark.svg",

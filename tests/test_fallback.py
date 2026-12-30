@@ -11,6 +11,7 @@ from unittest.mock import patch
 import httpx2
 from republic.errors import APIConnectionError
 
+from xiaogpt.admin import magpie
 from xiaogpt.admin.memory import endpoint
 from xiaogpt.admin.runtime import RecordedBot, Runtime
 from xiaogpt.admin.settings import Invalid, Settings
@@ -242,6 +243,23 @@ class FallbackTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertFalse(self.memory.public()["pending"])
         self.assertFalse(self.memory.recent("voice"))
+
+    async def test_search_never_retries_without_sources_or_transfers_to_backup(self):
+        self.grant()
+        self.settings.raw["web_search"] = {
+            "url": "https://search.example/mcp",
+            "modes": {"main": "manual"},
+        }
+        result = magpie.Result("来源内容", ["https://source.example/"], 100)
+        with patch.object(magpie, "search", return_value=result) as search:
+            with self.assertRaises(Invalid):
+                await self.ask(True, "联网搜索上海天气")
+            self.assertEqual(self.hosts, ["one.example"])
+            self.assertIn("来源内容", str(self.requests[-1]))
+            search.side_effect = magpie.SearchError("没有查到资料。")
+            self.assertEqual(await self.ask(True, "联网搜索杭州天气"), "没有查到资料。")
+            self.assertEqual(self.hosts, ["one.example"])
+            self.assertFalse(self.memory.recent("voice"))
 
     async def test_private_sensitive_and_local_commands_never_forward(self):
         self.grant()

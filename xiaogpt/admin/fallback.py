@@ -9,6 +9,7 @@ from republic.events import TextDelta
 
 from xiaogpt.bot import Chatbot
 from xiaogpt.voice import speech_hint
+from . import magpie, web_search
 from .learning import eligible, token_counts
 from .memory import command
 from .settings import Invalid
@@ -24,6 +25,8 @@ class Reply:
         self.fallback_from = ""
         self.usage = None
         self.trace = {}
+        self.search = None
+        self.notice = ""
 
     def _approved(self):
         bot = self.bot
@@ -55,8 +58,26 @@ class Reply:
 
     async def run(self, options, *, streaming):
         bot = self.bot
-        messages = await bot.prepare_messages(self.query, self.trace)
-        granted = self._binding(self._approved())
+        mode = (
+            bot.settings.search_mode(self.config.profile_id) if bot.settings else "off"
+        )
+        term = web_search.term_for(self.query, mode)
+        if term is None:
+            messages = await bot.prepare_messages(self.query, self.trace)
+            granted = self._binding(self._approved())
+        else:
+            try:
+                result = await web_search.lookup(bot, self.query, term)
+            except magpie.SearchError as exc:
+                self.notice = str(exc)
+                bot.allow_followup = False
+                yield self.notice
+                return
+            self.search = result.public()
+            messages = web_search.messages(self.config, self.query, result)
+            # Existing backup consent covers only the original question. Never
+            # send web material there or retry without evidence.
+            granted = None
         timeout = FIRST_TEXT_TIMEOUT if granted else None
         try:
             with bot.store.health.track_model(self.config.profile_id):

@@ -1,5 +1,6 @@
 """Local conversation history and a bounded, content-free event log."""
 
+import json
 import sqlite3
 import time
 from datetime import datetime
@@ -27,6 +28,10 @@ class Store:
                 elapsed INTEGER NOT NULL, ok INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS by_time ON conversations(created);
+            CREATE TABLE IF NOT EXISTS web_sources (
+                record_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+                elapsed INTEGER NOT NULL, urls TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS events (
                 id INTEGER PRIMARY KEY, created REAL, level TEXT, message TEXT
             );
@@ -101,6 +106,7 @@ class Store:
         fallback_from="",
         usage=None,
         trace=None,
+        search=None,
     ):
         if self.days == 0 or self.private:
             return
@@ -124,6 +130,11 @@ class Store:
                 self.db.execute("INSERT INTO chat_usage VALUES (?,?,?)", (key, *usage))
             if ok and not fallback_from and trace:
                 self.memory.link_context(key, trace)
+            if ok and search:
+                self.db.execute(
+                    "INSERT INTO web_sources VALUES (?,?,?)",
+                    (key, search["elapsed"], json.dumps(search["sources"])),
+                )
             if (
                 learn
                 and not fallback_from
@@ -137,6 +148,18 @@ class Store:
                     (key, config.profile_id, self.memory.destination),
                 )
             return key
+
+    def references(self, key):
+        data = self.memory.references(key)
+        row = self.db.execute(
+            "SELECT elapsed, urls FROM web_sources WHERE record_id=?", (key,)
+        ).fetchone()
+        if row:
+            data["search"] = {
+                "elapsed": row["elapsed"],
+                "sources": json.loads(row["urls"]),
+            }
+        return data
 
     def history(self, *, search="", source="", assistant="", before=0, limit=25):
         where, params = [], []

@@ -1,4 +1,5 @@
 import {i,esc,tool,date,options,empty,memoryData,busy,fail,pop,api,page,dialog,changeMemory,loadMemory} from "./app.js";
+import {sourceLinks} from "./web_search.js";
 
 const categories={fact:"基本信息",preference:"个人偏好",habit:"行为习惯",plan:"临时计划",style:"回答偏好",topic:"近期话题"};
 const authors={voice:"语音添加",web:"对话添加",manual:"手动保存",auto:"自动提炼"};
@@ -84,8 +85,12 @@ export async function runRecall(form){
 
 export async function showReferences(id,node){
   const data=await api("recall?id="+id);
-  if(!node.isConnected||!data.hits)return;
+  if(!node.isConnected||!(data.hits||data.search))return;
   node.hidden=false;
+  if(data.search){
+    node.innerHTML=sourceLinks(data.search);
+    return;
+  }
   node.innerHTML=`<details><summary>本轮上下文 · 近期 ${data.recent} 轮${data.compressed?" · 摘要 "+data.compressed+" 轮":""} · 记忆 ${data.hits.length} 条</summary>
     <small>以下是当时发给回答模型且仍可查看的记忆。编辑或删除后不再显示原文，模型未必采用每一条。</small>
     ${hitRows(data.hits)}</details>`;

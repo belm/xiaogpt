@@ -7,6 +7,7 @@ import re
 import secrets
 import tempfile
 from copy import deepcopy
+from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -14,11 +15,12 @@ import yaml
 
 from xiaogpt.config import Config, valid_volume
 from xiaogpt.keywords import KeywordMatcher, alias_list, uses_pinyin
-from .tailnet import bypass_model_proxy
+from .tailnet import TAILNET, bypass_model_proxy
 from .voice_settings import voice_public, voice_update
 
 SERVICE = "xiaomi-sound.llm"
 MEMORY_SERVICE = SERVICE + ".memory"
+SEARCH_SERVICE = SERVICE + ".magpie"
 FLAGS = ("mute_xiaoai", "stream", "use_command")
 RETENTION = (0, 7, 30, 90, 365)
 
@@ -45,6 +47,34 @@ def validate_key(data, saved):
     if not key and not saved:
         raise Invalid("该接口未保存密钥，请填写新密钥")
     return key
+
+
+def search_url(value):
+    """A bearer token may travel over plain HTTP only on loopback or the tailnet."""
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+        if (
+            not host
+            or parts.username is not None
+            or parts.port == 0
+            or re.search(r"[\s\\?#]", value)
+            or not value.isprintable()
+        ):
+            raise ValueError
+        if parts.scheme == "https":
+            return value
+        if parts.scheme == "http":
+            if host == "localhost":
+                return value
+            address = ip_address(host)
+            if address.is_loopback or address in TAILNET:
+                return value
+    except ValueError:
+        pass
+    raise Invalid(
+        "请填写不含凭据和查询参数的 HTTPS 地址，本机和 Tailscale IP 可用 HTTP"
+    )
 
 
 def validate_profile(data, original):
@@ -182,6 +212,10 @@ class Settings:
             for _, _, p in profiles(self.raw)
         }
         self.memory_key = ""
+        self.search_key = ""
+        url = self.raw.get("web_search", {}).get("url")
+        if url:
+            self.search_key = self._read_key(SEARCH_SERVICE, search_url(url))
         if self.memory_model is not None:
             item = self.memory_model
             base = item["api_base"]
@@ -220,6 +254,11 @@ class Settings:
             )
         return {
             "profiles": rows,
+            "web_search": {
+                "url": self.raw.get("web_search", {}).get("url", ""),
+                "modes": {p["id"]: self.search_mode(p["id"]) for p in rows},
+                "has_key": bool(self.search_key),
+            },
             "memory_model": (
                 public_model(self.memory_model, self.memory_key)
                 if self.memory_model is not None
@@ -330,6 +369,18 @@ class Settings:
             item["separate_key"] = True
         return item, key, saved
 
+    def search_mode(self, pid):
+        return self.raw.get("web_search", {}).get("modes", {}).get(pid, "off")
+
+    def prepare_search(self, data):
+        url = search_url(field(data, "url", 512, "Magpie MCP 地址"))
+        saved = (
+            self.search_key if url == self.raw.get("web_search", {}).get("url") else ""
+        )
+        token = field(data, "key", 2048, "搜索密钥", required=False)
+        key = validate_key({"key": token.removeprefix("Bearer ")}, saved)
+        return url, key, saved
+
     def memory_config(self, data=None):
         if data is None:
             item, key = self.memory_model, self.memory_key
@@ -389,6 +440,19 @@ class Settings:
                 else:
                     grants.pop(pid, None)
                 raw["failovers"] = grants
+            case "web_search":
+                base, key, _ = self.prepare_search(data)
+                modes = data.get("modes")
+                if (
+                    not isinstance(modes, dict)
+                    or modes.keys() != _routes(raw).keys()
+                    or any(
+                        mode not in ("off", "manual", "auto") for mode in modes.values()
+                    )
+                ):
+                    raise Invalid("请为每位助手选择联网模式")
+                raw["web_search"] = {"url": base, "modes": dict(modes)}
+                service = SEARCH_SERVICE
             case "memory_model":
                 if data.get("mode") == "original":
                     raw.pop("memory_model", None)
@@ -414,6 +478,7 @@ class Settings:
                 if word is None:
                     raise Invalid("不能删除主助手或不存在的助手")
                 del raw["keyword_models"][word]
+                raw.get("web_search", {}).get("modes", {}).pop(data["id"], None)
             case "settings":
                 voice_update(raw, data)
                 hardware = field(data, "hardware", 32, "硬件型号").upper()

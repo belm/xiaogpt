@@ -10,7 +10,7 @@ from pathlib import Path
 from xiaogpt.bot import Chatbot
 from xiaogpt.utils import split_sentences
 from xiaogpt.xiaogpt import MiGPT, XiaomiLoginError
-from . import habits, semantic
+from . import habits, magpie, semantic
 from .fallback import Reply
 from .learning import Learner, extract
 from .memory import CREDENTIAL, command
@@ -36,6 +36,7 @@ class RecordedBot(Chatbot):
         self.isolated = False
         self.allow_followup = True
         self.voice_record_id = None
+        self.search_info = None
 
     def is_local_command(self, query):
         return (
@@ -82,6 +83,9 @@ class RecordedBot(Chatbot):
         reply = Reply(self, query)
         try:
             yield reply
+            if reply.notice:
+                answer = reply.notice
+                return
             answer = self.history[-1].text if self.history else ""
             if not answer:
                 raise Invalid("模型返回了空回答")
@@ -103,6 +107,7 @@ class RecordedBot(Chatbot):
                 self.history.clear()
                 self.privacy.recorded(self.source, None)
             else:
+                self.search_info = reply.search if ok else None
                 try:
                     record_id = self.store.record(
                         self.source,
@@ -112,11 +117,13 @@ class RecordedBot(Chatbot):
                         elapsed,
                         ok,
                         learn=current
+                        and not reply.search
                         and not reply.fallback_from
                         and destination == self.memory.destination,
                         fallback_from=reply.fallback_from,
                         usage=reply.usage if ok else None,
                         trace=reply.trace if current else None,
+                        search=self.search_info,
                     )
                 except Exception as exc:
                     logger.error("Failed to save history (%s)", type(exc).__name__)
@@ -134,6 +141,7 @@ class RecordedBot(Chatbot):
 
     def handle(self, query):
         self.answered_by = None
+        self.search_info = None
         self.first_token_at = None
         self.voice_record_id = None
         if self.store.planner.recognizes(query):
@@ -382,6 +390,9 @@ class Runtime:
                 if data["action"] == "fallback":
                     self.store.event("已更新备用助手授权")
                     return self.snapshot()
+                if data["action"] == "web_search":
+                    self.store.event("已更新联网搜索设置")
+                    return self.snapshot()
                 if data["action"] == "restore":
                     self.store.memory.set_analyzer(self.settings.memory_model)
                 if (
@@ -468,6 +479,8 @@ class Runtime:
                 self.health.report("model", True, bot.request_profile)
                 raise
             result = {"answer": answer}
+            if bot.search_info:
+                result["search"] = bot.search_info
             target = bot.answered_by
             if target and target.profile_id != pid:
                 result["fallback"] = (
@@ -498,3 +511,19 @@ class Runtime:
             return round((time.monotonic() - started) * 1000)
         finally:
             await bot.close()
+
+    async def test_search(self, data):
+        url, key, saved = self.settings.prepare_search(data)
+        epoch = self.store.privacy.generation
+        if self.store.private:
+            raise Invalid("隐私模式中，暂停联网搜索测试")
+        try:
+            result = await magpie.search(
+                url,
+                key or saved,
+                "中国国家博物馆每周哪天闭馆",
+                lambda: epoch == self.store.privacy.generation,
+            )
+        except magpie.SearchError as exc:
+            raise Invalid(str(exc)) from None
+        return result.public()

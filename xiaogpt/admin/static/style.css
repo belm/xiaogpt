@@ -66,6 +66,15 @@ button,select,a {touch-action:manipulation}
 #destination,#backup-restore .example {overflow-wrap:anywhere}
 .backup-panel {margin-top:var(--gap)}
 .backup-panel small {line-height:1.75;margin-top:8px}
+#web_search .form-grid {margin:18px 0 10px}
+#web_search .field {min-width:0;overflow-wrap:anywhere}
+#search-result:not(:empty) {margin-top:12px;font-size:13px;color:var(--text)}
+.web-sources {width:100%;font-size:13px;color:var(--text);overflow-wrap:anywhere}
+.web-sources summary {cursor:pointer;color:var(--brand);font-weight:550}
+.web-sources a {display:flex;align-items:center;gap:7px;margin-top:7px;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--surface)}
+.web-sources a:hover {border-color:var(--brand);color:var(--brand)}
+.web-sources a b {max-width:70%;font-weight:550}
+.web-sources a span {color:var(--muted);flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 @media(max-width:650px){
   .backup-panel h2 {width:100%}
   .backup-panel .spacer {display:none}

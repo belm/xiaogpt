@@ -136,7 +136,7 @@ def create_app(runtime: Runtime):
             ):
                 raise Invalid("无效的记录编号")
             if request.path == "/api/recall":
-                return web.json_response(runtime.store.memory.references(int(key)))
+                return web.json_response(runtime.store.references(int(key)))
             return web.json_response(log.detail(int(key)))
         before = request.query.get("before", "0")
         if not before.isascii() or not before.isdigit() or len(before) > 16:
@@ -158,7 +158,7 @@ def create_app(runtime: Runtime):
                 await runtime.control(data.get("action"))
                 result = runtime.snapshot()
             case "/api/save":
-                if data.get("action") in ("restore", "fallback"):
+                if data.get("action") in ("restore", "fallback", "web_search"):
                     await account.confirm(request, data.get("password"))
                 result = await runtime.save(data)
             case "/api/backup":
@@ -173,7 +173,10 @@ def create_app(runtime: Runtime):
                 else:
                     result = runtime.store.memory.update(data, runtime.settings)
             case "/api/test":
-                result = {"elapsed": await runtime.test(data)}
+                if data.get("action") == "web_search":
+                    result = await runtime.test_search(data)
+                else:
+                    result = {"elapsed": await runtime.test(data)}
             case "/api/recognize":
                 result = runtime.settings.recognize(
                     field(data, "query", 500, "测试文本")
@@ -207,6 +210,7 @@ def create_app(runtime: Runtime):
         "memory_plus.css",
         "memory_plus.js",
         "voice.js",
+        "web_search.js",
         "backup.js",
         "insights.js",
         "insights.css",

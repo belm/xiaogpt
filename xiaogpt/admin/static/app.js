@@ -3,6 +3,7 @@ import {wave} from "./wave.js";
 import {plannerPage,loadPlanner,plannerAction,savePlan} from "./planner.js";
 import {notebook,habitPanel,noteFields,analysisStats,analysisUsage,retrieval,testRecall,runRecall,showReferences,digestRows} from "./memory_plus.js";
 import {voiceFields,voiceValues} from "./voice.js";
+import {modes,searchPanel,searchSettings,sourceLinks,testSearch} from "./web_search.js";
 import {backupPanel,backupAction,restoreSettings} from "./backup.js";
 import {insightsPage,loadInsights,voiceDetails} from "./insights.js";
 export {$,i,logo,esc,act,tool,options,date,state,api,refresh,accept,pop,toast,title,patch,input,saveButton,page,dialog,busy,fail,empty,changeMemory,toggle,seconds,memoryData,loadMemory};
@@ -319,6 +320,8 @@ function models(){
     <dt>匹配方式</dt><dd>${p.uses_pinyin?"同音匹配 · 忽略声调":"精确匹配"}${p.keyword_aliases.length?" · "+p.keyword_aliases.length+" 个别名":""}</dd>
     <dt>接口地址</dt><dd>${esc(p.base)}</dd><dt>接口格式</dt><dd>${p.format==="chat"?"Chat Completions":"Responses"}</dd>
     <dt>API 密钥</dt><dd class="row ${p.has_key?"good":"danger"}">${i("lock",14)}${p.has_key?"已保存到钥匙串":"需要设置"}</dd>
+    <dt>联网搜索</dt><dd class="row">${modes[state.settings.web_search.modes[p.id]]}<div class="spacer"></div>
+      <button type="button" class="good" data-act="web-search">设置</button></dd>
     <dt>故障转移</dt><dd class="row">${p.fallback?"备用 · "+esc(model(p.fallback)?.name):"关闭"}<div class="spacer"></div>
       <button type="button" data-act="fallback" class="good" data-id="${esc(p.id)}">设置</button></dd></dl>
     <div class="profile-actions">${act("test","测试连接","pulse","",`data-id="${esc(p.id)}"`)}${act("new","发起对话","chat","subtle",`data-id="${esc(p.id)}"`)}</div></article>`).join("")}</div>`;
@@ -331,7 +334,7 @@ function fallback(p){
     <label class="field">${esc(p.name)} 的备用助手<select name="target">${options({"":"关闭",...targets},p.fallback)}</select></label>
     <p id="destination" class="example"></p>
     <small>主模型请求失败、返回空回答或 25 秒未返回文字时，会将本轮问题另发给所选接口一次。两次请求都可能产生费用。</small>
-    <small>备用请求不附带历史和长期记忆。已开始回答、私密提问和记忆分析不会转发。更换任一模型、地址或格式后需重新授权。</small>
+    <small>备用请求不附带历史和长期记忆。已开始回答、私密提问、联网搜索和记忆分析不会转发。更换任一模型、地址或格式后需重新授权。</small>
     ${input("password","当前管理员密码","","required type=password autocomplete=current-password")}
     </div><div class="dialog-actions">${act("close","取消")}<div class="spacer"></div>${saveButton("确认设置")}</div></form>`);
   const target=$("#fallback select");
@@ -387,7 +390,7 @@ function settings(){
     ${voiceFields(s)}
     <div class="setting retention"><label for="days"><b>对话记录保留时间</b><small>缩短期限会删除更早的记录。关闭记录会暂停自动整理并取消待整理任务，保留已有记录。</small></label>
     <select id="days" name="days">${options({0:"不再记录",7:"7 天",30:"30 天",90:"90 天",365:"365 天"},s.days)}</select></div>
-    <div class="form-end"><span class="muted">只改音量会从下次提问生效。修改其他设置会重新连接音箱并清空临时上下文。</span>${saveButton("保存设置")}</div></form>${backupPanel()}`;
+    <div class="form-end"><span class="muted">只改音量会从下次提问生效。修改其他设置会重新连接音箱并清空临时上下文。</span>${saveButton("保存设置")}</div></form>${searchPanel()}${backupPanel()}`;
 }
 function render(force=false){
   if(!state)return;
@@ -576,6 +579,7 @@ async function chat(form){
     const data=await api("chat",{id:p.id,question,reset});
     if(data.fallback)reply.previousElementSibling.querySelector("b").textContent="备用助手 · "+data.fallback;
     reply.textContent=data.answer;
+    if(data.search)reply.insertAdjacentHTML("afterend",sourceLinks(data.search));
   }catch(err){
     reply.classList.add("danger");reply.textContent=err.message;
     if(!input.value)input.value=question;
@@ -606,6 +610,7 @@ function help(){
     <h3>如何调整回答音量</h3><p>在「服务设置」里将「AI 回答音量」改为「自定义」，调节后保存。所有助手共用该设置，播完会恢复原音量。设为 0% 时仍会生成回答，但不会播报 AI 提示和回答。</p>
     <h3>如何管理服务</h3><p>Mac 登录后，XiaoGPT 会在后台启动。关闭网页不会停止监听。暂停状态会保留，要再次接收语音请点「恢复监听」。小米登录失效时，在项目目录运行「重新登录小米.command」。</p>
     <h3>如何让助手记住偏好</h3><p>在「共享设置」里选择助手并开启自动整理。助手会从新增对话中提炼长期偏好，结合已有记忆去重、更新。说「记住我喜欢清淡的菜」可以立即保存。说「清空上下文」可换话题。</p>
+    <h3>如何联网搜索</h3><p>在「服务设置 → 联网搜索」接入 Magpie，按助手选择模式。说「帮我搜一下」再问具体问题，可在对话详情中查看来源。</p>
     <h3>如何设置提醒</h3><p>点名助手后说「五分钟后提醒我喝水」或「每天早上八点播报今日简报」。日程使用这台 Mac 的时间，电脑休眠时无法准点播报。用「取消喝水的提醒」可暂停，后台能编辑或删除。</p>
     <h3>记录与隐私</h3><p>共享助手会将按需选取的长期记忆和同一入口的最近几轮对话发给自己的模型接口。可在「共享记忆」中配置独立的记忆分析模型，统一整理各助手收到的新发言和已有记忆。删除对话会取消该轮待整理任务，已保存的长期记忆需单独删除。</p><p>说「这句别记」再加上问题，本机不会记录这一轮。说「开启隐私模式」可同时暂停两个入口的记录、记忆和提醒。提问仍会发送给当前模型。</p></div>`);
 }
@@ -627,6 +632,8 @@ async function action(btn){
   if(name.startsWith("planner-"))return await plannerAction(btn);
   switch(name){
     case "fallback":fallback(model(id));break;
+    case "web-search":searchSettings();break;
+    case "search-test":await testSearch(btn.form);break;
     case "nav":
       if(innerWidth<=850)document.body.classList.toggle("menu-open");
       else document.body.classList.toggle("fold");
@@ -638,7 +645,7 @@ async function action(btn){
     case "help":help();break;
     case "privacy":{
       const enable=!state.private;
-      if(!confirm(enable?"开启隐私模式？音箱和网页均暂停记录、共享记忆与提醒。当前提问仍会交给所选模型回答。":"关闭隐私模式？恢复原有的记录、记忆和提醒设置。"))break;
+      if(!confirm(enable?"开启隐私模式？音箱和网页均暂停记录、联网搜索、共享记忆与提醒。当前提问仍会交给所选模型回答。":"关闭隐私模式？恢复原有的记录、记忆和提醒设置。"))break;
       const result=await api("control",{action:enable?"privacy_on":"privacy_off"});
       refreshSeq++;accept(result);
       toast(enable?"隐私模式已开启":"已关闭隐私模式");break;
@@ -743,7 +750,10 @@ document.addEventListener("submit",async e=>{
     if(kind==="recognize")return await recognize(f);
     if(kind==="recall-preview")return await runRecall(f);
     const data=Object.fromEntries(new FormData(f));
-    if(kind==="fallback")f.elements.password.value="";
+    if(kind==="fallback"||kind==="web_search")f.elements.password.value="";
+    if(kind==="web_search"){
+      data.modes=Object.fromEntries([...f.querySelectorAll("[data-profile]")].map(el=>[el.dataset.profile,el.value]));
+    }
     if(kind==="account"){
       if(data.password!==data.confirm)throw new Error("两次密码不一致");
       await api("auth",{action:"change",username:data.username.trim(),password:data.password,current:data.current});
